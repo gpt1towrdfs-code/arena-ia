@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-const version = "1.1.0"
+const version = "1.1.1"
 
 const tcpPort = 8765
 
@@ -47,6 +47,13 @@ func main() {
 
 	log.SetFlags(log.Ltime)
 	setupLogFile()
+
+	// uma instância só: se o app já está aberto, traz aquela janela e sai
+	if !claimSingleInstance() {
+		log.Printf("instância já em execução; apenas trouxe a janela para frente")
+		return
+	}
+	defer releaseInstance()
 	log.Printf("VR Mobile Bridge (PC) v%s", version)
 
 	if *pin == "" {
@@ -65,8 +72,12 @@ func main() {
 
 	srv, err := NewServer(fmt.Sprintf("0.0.0.0:%d", *port), *pin)
 	if err != nil {
-		messageBox(fmt.Sprintf("Não foi possível abrir a porta %d.\n"+
-			"Ela pode estar em uso por outro programa.", *port), "VR Mobile Bridge")
+		messageBox(fmt.Sprintf("Não foi possível abrir a porta %d.\n\n"+
+			"Ela está em uso por outro programa.\n\n"+
+			"• Se o VR Mobile Bridge já está aberto, use a janela que já existe.\n"+
+			"• Se for outro programa, feche-o ou abra com:  VRMobileBridge.exe -port %d\n"+
+			"  (nesse caso o celular precisa usar a mesma porta).", *port, *port+1),
+			"VR Mobile Bridge")
 		log.Printf("erro na porta: %v", err)
 		os.Exit(1)
 	}

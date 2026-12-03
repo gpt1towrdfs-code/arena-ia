@@ -5,14 +5,16 @@ O app de PC abre em **janela nativa** — não abre navegador, não instala driv
 
 | Arquivo | O que é |
 |---|---|
-| `VRMobileBridge_v1.1.0.apk` | App do celular (Android 7.0+, ~42 KB) |
-| `VRMobileBridge_v1.1.0.exe` | App do PC (Windows 8/10/11 x64, ~3 MB, janela nativa) |
-| `VRMobileBridge_v1.1.0.xz` | Pacote com APK + EXE + código-fonte |
+| `VRMobileBridge_v1.1.1.apk` | App do celular (Android 7.0+, ~42 KB) |
+| `VRMobileBridge_v1.1.1.exe` | App do PC (Windows 8/10/11 x64, ~3 MB, janela nativa) |
+| `VRMobileBridge_v1.1.1.xz` | Pacote com APK + EXE + código-fonte |
 
 ![Janela do app de PC](docs/pc-window.png)
 
-**Novidades da v1.1.0:** interface do PC virou janela nativa (antes abria no navegador) e conexão
+**v1.1.0:** interface do PC virou janela nativa (antes abria no navegador) e conexão
 por **cabo USB** além do Wi-Fi.
+**v1.1.1:** abrir o `.exe` de novo não dá mais "porta 8765 em uso" — o app percebe que já está
+aberto e traz a janela existente para a frente.
 
 ---
 
@@ -55,7 +57,7 @@ O app procura o adb ao lado do `.exe`, no `PATH` e nas pastas padrão do Android
 
 ## 2. Instalar o APK
 
-1. Baixe `VRMobileBridge_v1.1.0.apk` na aba **Releases**.
+1. Baixe `VRMobileBridge_v1.1.1.apk` na aba **Releases**.
 2. Toque no arquivo e confirme a instalação (permita "fontes desconhecidas" para o app de arquivos).
 3. Abra **VR Mobile Bridge**.
 
@@ -65,7 +67,7 @@ O APK é assinado com chave de desenvolvimento; o Play Protect pode pedir confir
 
 ## 3. Abrir o app do PC
 
-Dê dois cliques em `VRMobileBridge_v1.1.0.exe`. Abre **direto a janela do programa**:
+Dê dois cliques em `VRMobileBridge_v1.1.1.exe`. Abre **direto a janela do programa**:
 
 - **Status** e **PIN** de 4 dígitos
 - **IP na rede** (o que você digita no celular no modo Wi-Fi)
@@ -147,6 +149,7 @@ Para 360°, use arquivos equiretangulares. Estéreo espera par esquerda/direita 
 | Sintoma | Causa provável | O que fazer |
 |---|---|---|
 | Windows não abre o `.exe` | Bloqueio de arquivo baixado / SmartScreen | Botão direito → Propriedades → **Desbloquear**; ou "Executar assim mesmo" |
+| Abri o `.exe` duas vezes | Cada instância tenta a mesma porta | Na v1.1.1 em diante o segundo abre só a janela que já existe |
 | "Não foi possível abrir a porta 8765" | Outra instância do app aberta | Feche a outra janela e abra de novo |
 | "adb ausente — use o tethering USB" | `adb.exe` não encontrado | Baixe platform-tools ou use o caminho B do USB |
 | "celular não autorizado" | Depuração USB não aceita | Desbloqueie o celular e aceite o aviso de depuração |
