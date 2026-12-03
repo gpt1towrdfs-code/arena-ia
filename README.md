@@ -9,6 +9,8 @@ O app de PC abre em **janela nativa** — não abre navegador, não instala driv
 | `VRMobileBridge_v1.1.0.exe` | App do PC (Windows 8/10/11 x64, ~3 MB, janela nativa) |
 | `VRMobileBridge_v1.1.0.xz` | Pacote com APK + EXE + código-fonte |
 
+![Janela do app de PC](docs/pc-window.png)
+
 **Novidades da v1.1.0:** interface do PC virou janela nativa (antes abria no navegador) e conexão
 por **cabo USB** além do Wi-Fi.
 
