@@ -101,6 +101,7 @@ public class VRActivity extends Activity implements SensorEventListener {
     private Sensor rotSensor;
     private final float[] rotMatrix = new float[16];
     private final float[] orientation = new float[3];
+    private final float[] remapped = new float[16];
     private volatile float yawDeg, pitchDeg, rollDeg;
 
     private List<AppCatalog.AppEntry> apps = new ArrayList<>();
@@ -255,8 +256,32 @@ public class VRActivity extends Activity implements SensorEventListener {
     @Override
     public void onSensorChanged(SensorEvent e) {
         SensorManager.getRotationMatrixFromVector(rotMatrix, e.values);
-        renderer.setHeadRotation(rotMatrix);
-        SensorManager.getOrientation(rotMatrix, orientation);
+
+        // O sensor entrega a orientação no referencial NATIVO do aparelho
+        // (retrato). O ambiente VR roda em paisagem, então é preciso girar esse
+        // referencial para o da tela — sem isso o mundo aparece deitado/torto.
+        int ax = SensorManager.AXIS_X, ay = SensorManager.AXIS_Y;
+        int rotation = getWindowManager().getDefaultDisplay().getRotation();
+        switch (rotation) {
+            case Surface.ROTATION_90:
+                ax = SensorManager.AXIS_Y;
+                ay = SensorManager.AXIS_MINUS_X;
+                break;
+            case Surface.ROTATION_180:
+                ax = SensorManager.AXIS_MINUS_X;
+                ay = SensorManager.AXIS_MINUS_Y;
+                break;
+            case Surface.ROTATION_270:
+                ax = SensorManager.AXIS_MINUS_Y;
+                ay = SensorManager.AXIS_X;
+                break;
+            default:
+                break;
+        }
+        SensorManager.remapCoordinateSystem(rotMatrix, ax, ay, remapped);
+
+        renderer.setHeadRotation(remapped);
+        SensorManager.getOrientation(remapped, orientation);
         yawDeg = (float) Math.toDegrees(orientation[0]);
         pitchDeg = (float) Math.toDegrees(orientation[1]);
         rollDeg = (float) Math.toDegrees(orientation[2]);
@@ -528,7 +553,7 @@ public class VRActivity extends Activity implements SensorEventListener {
 
     private void recenter() {
         // A calibração é feita no renderer: a UI usa fração da rotação da cabeça.
-        renderer.uiRotationFactor = 0.35f;
+        renderer.uiRotationFactor = 1f; // rastreamento 1:1 (sem amortecer, para o mundo não inclinar)
         toast("Visão recentralizada");
     }
 
@@ -893,7 +918,7 @@ public class VRActivity extends Activity implements SensorEventListener {
             boolean inView = p.y < halfH * 0.46f && p.y > -halfH * 0.95f;
             p.visible = inView;
             AppCatalog.AppEntry app = apps.get(i);
-            setBitmap(p, TextFactory.iconTile(app.icon, 96));
+            setBitmap(p, TextFactory.appTile(app.icon, app.label, 128));
             p.tag = app;
         }
 

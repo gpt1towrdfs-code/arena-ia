@@ -62,6 +62,39 @@ public final class TextFactory {
         return bmp;
     }
 
+    /**
+     * Ícone de app com o nome embaixo, num cartão arredondado mais claro.
+     * Usado na grade do ambiente VR: no óculos, um ícone sozinho sobre fundo
+     * escuro fica quase invisível e sem identificação.
+     */
+    public static Bitmap appTile(Bitmap icon, String name, int size) {
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(0x59FFFFFF);
+        float r = size * 0.18f;
+        c.drawRoundRect(new RectF(0, 0, size, size), r, r, bg);
+
+        if (icon != null) {
+            float pad = size * 0.20f;
+            float top = size * 0.09f;
+            float side = size - pad * 2f;
+            c.drawBitmap(icon, null, new RectF(pad, top, pad + side, top + side), bg);
+        }
+
+        Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        tp.setColor(0xFFE8EEF7);
+        tp.setTextSize(size * 0.125f);
+        tp.setTextAlign(Paint.Align.CENTER);
+        tp.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        String text = name == null ? "" : name;
+        if (text.length() > 11) {
+            text = text.substring(0, 10) + "…";
+        }
+        c.drawText(text, size / 2f, size * 0.95f, tp);
+        return bmp;
+    }
+
     /** Ícone de app com fundo arredondado translúcido. */
     public static Bitmap iconTile(Bitmap icon, int size) {
         Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);

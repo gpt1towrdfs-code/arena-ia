@@ -148,7 +148,10 @@ public class SceneRenderer implements GLSurfaceView.Renderer {
     private int eyeW = 1, eyeH = 1;
 
     public float lensK = 0.22f;   // correção de lente (0 = sem distorção)
-    public float uiRotationFactor = 0.35f; // UI acompanha só parte da cabeça (conforto)
+    // 1.0 = rastreamento 1:1. Valores menores "amortecem" a cabeça, mas como o fator é
+    // aplicado ao eixo de rotação inteiro, ele inclina o mundo em aparelhos deitados
+    // (paisagem). Por isso o padrão é 1:1.
+    public float uiRotationFactor = 1f;
     public float cursorNdcX = 0f, cursorNdcY = 0f;
     public boolean cursorVisible;
     public int cursorTex;

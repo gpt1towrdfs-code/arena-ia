@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VER="${1:-1.1.1}"
+VER="${1:-1.1.2}"
 ROOT="$(pwd)"
 export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk-amd64}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/.android-sdk}"

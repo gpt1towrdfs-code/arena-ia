@@ -5,9 +5,9 @@ O app de PC abre em **janela nativa** — não abre navegador, não instala driv
 
 | Arquivo | O que é |
 |---|---|
-| `VRMobileBridge_v1.1.1.apk` | App do celular (Android 7.0+, ~42 KB) |
-| `VRMobileBridge_v1.1.1.exe` | App do PC (Windows 8/10/11 x64, ~3 MB, janela nativa) |
-| `VRMobileBridge_v1.1.1.xz` | Pacote com APK + EXE + código-fonte |
+| `VRMobileBridge_v1.1.2.apk` | App do celular (Android 7.0+, ~42 KB) |
+| `VRMobileBridge_v1.1.2.exe` | App do PC (Windows 8/10/11 x64, ~3 MB, janela nativa) |
+| `VRMobileBridge_v1.1.2.xz` | Pacote com APK + EXE + código-fonte |
 
 ![Janela do app de PC](docs/pc-window.png)
 
@@ -15,6 +15,8 @@ O app de PC abre em **janela nativa** — não abre navegador, não instala driv
 por **cabo USB** além do Wi-Fi.
 **v1.1.1:** abrir o `.exe` de novo não dá mais "porta 8765 em uso" — o app percebe que já está
 aberto e traz a janela existente para a frente.
+**v1.1.2:** corrige o ambiente VR que aparecia **torto/inclinado** no celular (faltava girar o
+referencial do giroscópio para o modo paisagem) e a grade agora mostra o **nome dos apps**.
 
 ---
 
@@ -57,7 +59,7 @@ O app procura o adb ao lado do `.exe`, no `PATH` e nas pastas padrão do Android
 
 ## 2. Instalar o APK
 
-1. Baixe `VRMobileBridge_v1.1.1.apk` na aba **Releases**.
+1. Baixe `VRMobileBridge_v1.1.2.apk` na aba **Releases**.
 2. Toque no arquivo e confirme a instalação (permita "fontes desconhecidas" para o app de arquivos).
 3. Abra **VR Mobile Bridge**.
 
@@ -67,7 +69,7 @@ O APK é assinado com chave de desenvolvimento; o Play Protect pode pedir confir
 
 ## 3. Abrir o app do PC
 
-Dê dois cliques em `VRMobileBridge_v1.1.1.exe`. Abre **direto a janela do programa**:
+Dê dois cliques em `VRMobileBridge_v1.1.2.exe`. Abre **direto a janela do programa**:
 
 - **Status** e **PIN** de 4 dígitos
 - **IP na rede** (o que você digita no celular no modo Wi-Fi)
