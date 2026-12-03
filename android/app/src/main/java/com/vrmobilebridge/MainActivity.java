@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
         pair.addView(t4);
 
         TextView d4 = new TextView(this);
-        d4.setText("Abra o VR Mobile Bridge no Windows, veja o IP e o PIN no painel\ne conecte aqui para receber a imagem do PC.");
+        d4.setText("Abra o VR Mobile Bridge no Windows, veja o PIN no painel e conecte\npor Wi-Fi (IP) ou por cabo USB. O celular recebe a imagem do PC.");
         d4.setTextColor(DIM);
         d4.setTextSize(12);
         d4.setPadding(0, dp(4), 0, dp(10));
@@ -94,7 +94,7 @@ public class MainActivity extends Activity {
         pair.addView(pin);
 
         Button connect = new Button(this);
-        connect.setText("Conectar ao PC");
+        connect.setText("Conectar por Wi-Fi");
         connect.setAllCaps(false);
         connect.setTextColor(Color.WHITE);
         connect.setBackgroundColor(ACC);
@@ -104,6 +104,28 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(10);
         pair.addView(connect, lp);
+
+        Button usb = new Button(this);
+        usb.setText("Conectar por cabo USB");
+        usb.setAllCaps(false);
+        usb.setTextColor(Color.WHITE);
+        usb.setBackgroundColor(0xFF1F7A4D);
+        usb.setOnClickListener(v -> {
+            // com "adb reverse" o celular chega no PC por 127.0.0.1 — sem Wi-Fi
+            startVR("receiver", "127.0.0.1", pin.getText().toString().trim());
+        });
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp2.topMargin = dp(8);
+        pair.addView(usb, lp2);
+
+        TextView usbHint = new TextView(this);
+        usbHint.setText("USB: no PC, clique em \"Ativar USB (adb reverse)\" com o cabo plugado\n"
+                + "e a depuração USB ligada. O PIN continua sendo o do painel.");
+        usbHint.setTextColor(DIM);
+        usbHint.setTextSize(11);
+        usbHint.setPadding(0, dp(8), 0, 0);
+        pair.addView(usbHint);
 
         LinearLayout.LayoutParams pairLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);

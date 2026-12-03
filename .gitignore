@@ -42,3 +42,7 @@ secrets.json
 .env.*
 .config/
 .sudo_as_admin_successful
+
+# ── Ambiente de teste do app de PC (Wine/Xvfb) ─────────
+winetest/
+/go/

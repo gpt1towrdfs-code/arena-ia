@@ -2,14 +2,15 @@
 
 // VR Mobile Bridge — app de PC (Windows)
 //
-// Função: capturar a imagem do PC e transmitir para o celular em VR,
-// recebendo de volta pose de cabeça, mãos e comandos.
+// Janela nativa (Win32). Não abre navegador, não instala driver, não pede admin.
+// Função: capturar a tela do PC, transmitir para o celular e receber de volta
+// pose da cabeça, mãos e comandos.
 //
 // Uso:
 //
-//	VRMobileBridge.exe                 (abre o painel no navegador)
-//	VRMobileBridge.exe -fps 30 -quality 60 -width 1280
-//	VRMobileBridge.exe -no-browser
+//	VRMobileBridge.exe                       janela normal
+//	VRMobileBridge.exe -fps 30 -quality 60   ajustes iniciais
+//	VRMobileBridge.exe -pin 1234             PIN fixo
 package main
 
 import (
@@ -20,24 +21,22 @@ import (
 	"log"
 	"math/rand"
 	"os"
-	"os/exec"
-	"os/signal"
 	"sync/atomic"
 	"time"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
+
+const tcpPort = 8765
 
 func main() {
 	var (
-		port      = flag.Int("port", 8765, "porta TCP para o celular")
-		webPort   = flag.Int("web", 8730, "porta do painel de controle")
-		fps       = flag.Int("fps", 30, "quadros por segundo alvo")
-		quality   = flag.Int("quality", 60, "qualidade JPEG (30-90)")
-		width     = flag.Int("width", 1280, "largura do vídeo enviado (0 = nativo)")
-		pin       = flag.String("pin", "", "PIN fixo de pareamento (vazio = aleatório)")
-		noBrowser = flag.Bool("no-browser", false, "não abrir o painel automaticamente")
-		showVer   = flag.Bool("version", false, "mostrar versão")
+		port    = flag.Int("port", tcpPort, "porta TCP para o celular")
+		fps     = flag.Int("fps", 30, "quadros por segundo alvo")
+		quality = flag.Int("quality", 60, "qualidade JPEG (25-90)")
+		width   = flag.Int("width", 1280, "largura do vídeo enviado (0 = nativo)")
+		pin     = flag.String("pin", "", "PIN fixo de pareamento (vazio = aleatório)")
+		showVer = flag.Bool("version", false, "mostrar versão e sair")
 	)
 	flag.Parse()
 
@@ -56,55 +55,46 @@ func main() {
 
 	cap, err := NewCapturer()
 	if err != nil {
-		fatal("não foi possível inicializar a captura de tela: %v", err)
+		messageBox("Não foi possível capturar a tela.\n\n"+err.Error(),
+			"VR Mobile Bridge")
+		log.Printf("erro na captura: %v", err)
+		os.Exit(1)
 	}
 	defer cap.Close()
 	cw, ch := cap.Size()
-	log.Printf("tela detectada: %dx%d", cw, ch)
 
 	srv, err := NewServer(fmt.Sprintf("0.0.0.0:%d", *port), *pin)
 	if err != nil {
-		fatal("não foi possível abrir a porta %d: %v", *port, err)
+		messageBox(fmt.Sprintf("Não foi possível abrir a porta %d.\n"+
+			"Ela pode estar em uso por outro programa.", *port), "VR Mobile Bridge")
+		log.Printf("erro na porta: %v", err)
+		os.Exit(1)
 	}
 	srv.fps.Store(int32(*fps))
 	srv.quality.Store(int32(*quality))
 	srv.width.Store(int32(*width))
 	go srv.Accept()
 
-	log.Printf("pareamento: PIN %s  |  porta %d", srv.PIN(), *port)
-
 	var stop atomic.Bool
 	go captureLoop(cap, srv, &stop)
 
-	ui := NewUI(srv, version, cw, ch, &stop)
-	url := fmt.Sprintf("http://127.0.0.1:%d/", *webPort)
-	go func() {
-		if err := ui.Serve(*webPort); err != nil {
-			log.Printf("painel web encerrado: %v", err)
-		}
-	}()
-	if !*noBrowser {
-		time.Sleep(300 * time.Millisecond)
-		openBrowser(url)
-	}
-	log.Printf("painel: %s", url)
+	// janela nativa: bloqueia até o usuário fechar
+	guiRun(srv, version, cw, ch, &stop)
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	<-sig
 	stop.Store(true)
 	srv.Stop()
 	log.Printf("encerrado")
 }
 
 // captureLoop captura, comprime e transmite. Só gasta CPU quando há celular conectado.
+var noCapture = os.Getenv("VRMB_NOCAP") != ""
+
 func captureLoop(cap *Capturer, srv *Server, stop *atomic.Bool) {
 	var (
 		buf     bytes.Buffer
 		frames  int
 		bytesIn int
 		t0      = time.Now()
-		lastFPS = 30
 	)
 	for !stop.Load() {
 		target := int(srv.fps.Load())
@@ -116,12 +106,17 @@ func captureLoop(cap *Capturer, srv *Server, stop *atomic.Bool) {
 
 		if srv.Clients() == 0 {
 			time.Sleep(120 * time.Millisecond)
-			lastFPS = target
 			frames, bytesIn, t0 = 0, 0, time.Now()
 			srv.UpdateFPS(0, 0)
 			continue
 		}
 
+		if noCapture {
+			// modo de diagnóstico: não captura a tela (também serve para
+			// máquinas onde o BitBlt não funciona, ex.: sessão RDP antiga)
+			time.Sleep(interval)
+			continue
+		}
 		img := cap.Grab()
 		img = Downscale(img, int(srv.width.Load()))
 
@@ -134,7 +129,6 @@ func captureLoop(cap *Capturer, srv *Server, stop *atomic.Bool) {
 			q = 95
 		}
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: q}); err != nil {
-			log.Printf("erro ao comprimir frame: %v", err)
 			continue
 		}
 		frame := make([]byte, buf.Len())
@@ -144,13 +138,10 @@ func captureLoop(cap *Capturer, srv *Server, stop *atomic.Bool) {
 		frames++
 		bytesIn += len(frame)
 		if el := time.Since(t0); el >= time.Second {
-			fpsNow := float64(frames) / el.Seconds()
-			kbps := float64(bytesIn) * 8 / 1000 / el.Seconds()
-			srv.UpdateFPS(fpsNow, kbps)
-			lastFPS = int(fpsNow)
+			srv.UpdateFPS(float64(frames)/el.Seconds(),
+				float64(bytesIn)*8/1000/el.Seconds())
 			frames, bytesIn, t0 = 0, 0, time.Now()
 		}
-		_ = lastFPS
 
 		if sleep := interval - time.Since(start); sleep > 0 {
 			time.Sleep(sleep)
@@ -181,13 +172,4 @@ type multiWriter struct{ a, b *os.File }
 func (m multiWriter) Write(p []byte) (int, error) {
 	_, _ = m.a.Write(p)
 	return m.b.Write(p)
-}
-
-func openBrowser(url string) {
-	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
-}
-
-func fatal(format string, args ...any) {
-	log.Printf(format, args...)
-	os.Exit(1)
 }

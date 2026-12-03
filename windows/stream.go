@@ -73,6 +73,9 @@ func round1(f float64) float64 {
 }
 
 type Server struct {
+	// OnEvent permite que a UI mostre conexões/desconexões em tempo real.
+	OnEvent func(string)
+
 	pin   atomic.Value // string
 	ln    net.Listener
 	mu    sync.Mutex
@@ -101,7 +104,13 @@ func NewServer(addr, pin string) (*Server, error) {
 }
 
 func (s *Server) Addr() string { return s.ln.Addr().String() }
-func (s *Server) PIN() string  { return s.pin.Load().(string) }
+
+func (s *Server) emit(msg string) {
+	if s.OnEvent != nil {
+		s.OnEvent(msg)
+	}
+}
+func (s *Server) PIN() string { return s.pin.Load().(string) }
 
 func (s *Server) NewPIN() string {
 	p := fmt.Sprintf("%04d", rand.Intn(10000))
@@ -145,6 +154,7 @@ func (s *Server) handle(conn net.Conn) {
 	if proto != "VRMB1" || pin != s.PIN() {
 		_, _ = conn.Write([]byte("ERR pin\n"))
 		log.Printf("handshake recusado de %s (proto=%q pin=%q)", conn.RemoteAddr(), proto, pin)
+		s.emit("Conexão recusada (PIN errado) de " + conn.RemoteAddr().String())
 		_ = conn.Close()
 		return
 	}
@@ -161,6 +171,7 @@ func (s *Server) handle(conn net.Conn) {
 	s.stats.LastSeen = time.Now()
 	s.stats.mu.Unlock()
 	log.Printf("celular conectado: %s", conn.RemoteAddr())
+	s.emit("Celular conectado: " + conn.RemoteAddr().String())
 
 	go s.writer(c)
 	s.reader(c)
@@ -170,6 +181,7 @@ func (s *Server) handle(conn net.Conn) {
 	s.mu.Unlock()
 	_ = conn.Close()
 	log.Printf("celular desconectado: %s", conn.RemoteAddr())
+	s.emit("Celular desconectado: " + conn.RemoteAddr().String())
 }
 
 func (s *Server) writer(c *client) {

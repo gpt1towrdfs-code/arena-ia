@@ -1,178 +1,233 @@
 # VR Mobile Bridge
 
-Ambiente VR leve para Android + ponte de imagem para Windows. **Sem root, sem Xposed, sem módulo,
-sem permissões especiais.** Você instala o APK, abre e usa.
+Ambiente VR leve para Android + ponte de imagem para Windows. **Sem root, sem Xposed, sem permissões especiais.**
+O app de PC abre em **janela nativa** — não abre navegador, não instala driver, não pede administrador.
 
 | Arquivo | O que é |
 |---|---|
-| `VRMobileBridge_v1.0.0.apk` | App do celular (Android 7.0+, ~42 KB) |
-| `VRMobileBridge_v1.0.0.exe` | App do PC (Windows 8+, ~6 MB, roda em segundo plano) |
-| `VRMobileBridge_v1.0.0.xz` | Pacote com APK + EXE + código-fonte completo |
+| `VRMobileBridge_v1.1.0.apk` | App do celular (Android 7.0+, ~42 KB) |
+| `VRMobileBridge_v1.1.0.exe` | App do PC (Windows 8/10/11 x64, ~3 MB, janela nativa) |
+| `VRMobileBridge_v1.1.0.xz` | Pacote com APK + EXE + código-fonte |
+
+**Novidades da v1.1.0:** interface do PC virou janela nativa (antes abria no navegador) e conexão
+por **cabo USB** além do Wi-Fi.
 
 ---
 
 ## ⚠️ Leia primeiro: o que esta versão faz de verdade
 
-Não vou vender o que não existe. A especificação pedia três coisas que **não** estão nesta versão,
-e é justo dizer antes de você instalar:
+Não vou vender o que não existe. A especificação original pedia três coisas que **não** estão aqui:
 
-| Pedido da especificação | Situação real em v1.0.0 |
+| Pedido | Situação real |
 |---|---|
-| App detectado pelo SteamVR/OpenVR como headset (tipo Quest) | ❌ **Não implementado.** Isso exige um *driver* nativo OpenVR (DLL em C++ + `driver.vrdrivermanifest`) e validação com hardware real. Sem isso, SteamVR e Roblox VR **não** reconhecem o celular como óculos. |
-| Abrir qualquer app numa janela VR e controlá-lo com as mãos | ⚠️ **Parcial.** O app aparece na janela VR via espelhamento de tela (MediaProjection), mas o toque sintético dentro da janela exigiria serviço de acessibilidade — o que contraria "sem permissões especiais". Nesta versão, você interage pelo próprio celular. |
-| Rastreamento de mãos com articulações | ⚠️ **Heurístico.** Uso segmentação de pele + acompanhamento de blob (sem MediaPipe/redes neurais), então tenho posição da mão e gesto de pinça — não 21 pontos articulados. |
+| SteamVR/Roblox VR detectarem o celular como headset | ❌ **Não implementado.** Exige driver nativo OpenVR (DLL em C++ + `driver.vrdrivermanifest`) validado com hardware. Sem isso, o PC só transmite a tela. |
+| Abrir qualquer app numa janela VR e controlá-lo pelas mãos | ⚠️ **Parcial.** O app aparece via espelhamento (MediaProjection); toque sintético dentro da janela exigiria serviço de acessibilidade. |
+| Rastreamento de mãos com articulações | ⚠️ **Heurístico:** segmentação de pele + gesto de pinça (posição + clique). Não são 21 pontos. |
 
-O que **está implementado e funcionando**:
+O que **está funcionando**:
 
-- ✅ Ambiente VR estéreo (dois olhos, correção de lente em shader, funciona em óculos de papelão/plástico)
-- ✅ Rastreamento de cabeça pelo giroscópio (giro do celular olha ao redor)
-- ✅ Grade 3D com **todos os apps instalados**, com ícones reais, rolagem e abertura
-- ✅ Cursor por mão no ar (câmera) **com botão para ligar/desligar**, e toque na tela como alternativa
-- ✅ Gesto de pinça: clicar, arrastar, rolar, redimensionar e mover janelas
-- ✅ Janela flutuante com mover, redimensionar, minimizar, tela cheia
-- ✅ Player de vídeo VR: tela plana, 180°, 360° e estéreo lado a lado, com controles na borda
-- ✅ Espelhamento da tela do celular dentro da janela VR
-- ✅ Modo receptor: recebe a imagem do PC em tempo real e devolve pose da cabeça + gestos
-- ✅ App Windows: captura de tela via GDI, JPEG sobre TCP, pareamento por PIN, painel de status
+- ✅ Ambiente VR estéreo (dois olhos, correção de lente em shader) — óculos de papelão/plástico
+- ✅ Rastreamento de cabeça pelo giroscópio
+- ✅ Grade 3D com todos os apps instalados, com ícones reais, rolagem e abertura
+- ✅ Cursor por mão no ar (câmera) com botão ligar/desligar + toque na tela como alternativa
+- ✅ Pinça: clicar, arrastar, rolar, mover e redimensionar janelas
+- ✅ Janela flutuante com minimizar, tela cheia e mover
+- ✅ Player VR: tela plana, 180°, 360° e estéreo lado a lado
+- ✅ Espelhamento da tela do celular dentro do VR
+- ✅ Modo receptor: PC → celular em tempo real, devolvendo pose da cabeça e gestos
+- ✅ **PC: janela nativa Win32**, captura GDI, JPEG sobre TCP, pareamento por PIN, estatísticas ao vivo, log embutido
+- ✅ **Conexão por cabo USB** (adb reverse ou compartilhamento de rede USB)
 
 ---
 
 ## 1. Requisitos
 
-**Celular**
-- Android 7.0 (API 24) ou superior
-- Câmera frontal (para as mãos; opcional — sem ela, use o toque)
-- Giroscópio (para rastrear a cabeça; opcional)
-- Óculos VR de papelão/plástico (opcional — o app funciona sem)
+**Celular:** Android 7.0+, câmera frontal (para as mãos, opcional), giroscópio (opcional), óculos VR (opcional).
 
-**PC**
-- Windows 8, 10 ou 11 (x64)
-- Mesma rede Wi-Fi/LAN do celular
-- ~30 MB de RAM. Não instala driver, não pede administrador
+**PC:** Windows 8/10/11 x64, ~30 MB de RAM. Nada de driver ou admin.
+
+**Cabo USB (opcional):** depuração USB ligada no celular + `adb.exe` (do Android SDK platform-tools).
+O app procura o adb ao lado do `.exe`, no `PATH` e nas pastas padrão do Android SDK.
 
 ---
 
 ## 2. Instalar o APK
 
-1. Baixe `VRMobileBridge_v1.0.0.apk` na aba **Releases**.
-2. No celular, toque no arquivo. Se aparecer "instalação de fontes desconhecidas",
-   permita para o app de arquivos/navegador (Ajustes → Segurança → Instalar apps desconhecidos).
+1. Baixe `VRMobileBridge_v1.1.0.apk` na aba **Releases**.
+2. Toque no arquivo e confirme a instalação (permita "fontes desconhecidas" para o app de arquivos).
 3. Abra **VR Mobile Bridge**.
-4. O APK é assinado com chave de desenvolvimento. Se o Play Protect reclamar,
-   escolha "instalar mesmo assim" — é normal em APK fora da loja.
 
-Instalação em 1 clique: não há configuração inicial obrigatória. O botão **MÃOS** dentro do VR
-pede a permissão de câmera na primeira vez; o resto funciona sem permissão nenhuma.
+O APK é assinado com chave de desenvolvimento; o Play Protect pode pedir confirmação.
 
 ---
 
-## 3. Parear com o PC
+## 3. Abrir o app do PC
 
-1. No PC, dê dois cliques em `VRMobileBridge_v1.0.0.exe`.
-   Ele abre o painel no navegador (`http://127.0.0.1:8730`) e mostra **IP** e **PIN de 4 dígitos**.
-2. No celular: abra o app → seção **Receptor (PC)** → digite o IP e o PIN → **Conectar**.
-3. A imagem do PC aparece na janela VR em segundos. O status muda para "conectado".
+Dê dois cliques em `VRMobileBridge_v1.1.0.exe`. Abre **direto a janela do programa**:
 
-Detalhes:
-- Porta TCP usada: **8765** (o painel do PC usa a 8730, só local).
-- Se o Windows perguntar sobre firewall na primeira execução, **permita em rede privada**.
-- Se o celular não conectar, confirme que os dois estão na mesma rede e que o PC não está
-  em rede marcada como "pública" no Windows.
-- **Cabeça controla o mouse do PC**: ligado por padrão no painel; dá para desligar no checkbox.
+- **Status** e **PIN** de 4 dígitos
+- **IP na rede** (o que você digita no celular no modo Wi-Fi)
+- **Conexão por cabo USB** com o botão *Ativar USB (adb reverse)*
+- **Desempenho**: FPS, qualidade JPEG e largura do vídeo, com botões − / +
+- **Cabeça/mão do celular controla o mouse do PC** (marcado por padrão)
+- Log de conexões e estatísticas ao vivo
+- Atalhos de teclado: **N** novo PIN · **U** USB · **M** mouse do PC · **W/S** FPS · **L** pasta do log · **Esc** sair
 
----
-
-## 4. Usar o mapeamento de mãos
-
-1. Dentro do ambiente VR, clique em **MÃOS: OFF** → vira **MÃOS: ON** e a câmera liga.
-2. Aponte a mão para a câmera, a ~30–60 cm, com fundo que **não** seja da cor da sua pele
-   (parede clara, mesa, roupa escura funcionam melhor).
-3. O cursor amarelo segue a mão.
-4. **Pinça** = feche a mão (a área de pele detectada cai ~40%). Isso dispara o clique.
-5. Segure a pinça e mova para **arrastar** janelas, **rolar** a grade de apps ou
-   pegar o canto inferior direito de uma janela para **redimensionar**.
-
-Sem mãos? Toque na tela: o cursor aparece no dedo e o toque = pinça. Funciona sempre.
+Se o Windows exibir aviso de "Windows protegeu o PC":
+**Mais informações → Executar assim mesmo**. Se o arquivo veio da internet e o Windows bloquear:
+clique com o botão direito no `.exе` → **Propriedades** → marque **Desbloquear** → Aplicar.
 
 ---
 
-## 5. Vídeo VR
+## 4. Conectar por Wi-Fi
 
-1. **VÍDEO VR** → escolha um arquivo (o Android usa o seletor de documentos, sem permissão extra).
-2. O botão **◐** na borda da janela alterna: **tela plana → 180° → 360° → estéreo lado a lado**.
-3. **⤢** coloca em tela cheia imersiva; **—** minimiza; **X** fecha.
+1. No PC: anote o **IP** e o **PIN** da janela.
+2. No celular: **Receptor (PC)** → digite IP e PIN → **Conectar por Wi-Fi**.
 
-Para vídeo 360°, use arquivos equiretangulares (projeção "360" padrão do YouTube/Insta360).
-Estéreo lado a lado espera o par esquerda/direita na mesma imagem.
+Mesma rede, firewall liberado em rede **privada**. Porta TCP **8765**.
 
 ---
 
-## 6. Solução de problemas
+## 5. Conectar por cabo USB
+
+Dois caminhos — escolha um:
+
+### A) adb reverse (recomendado: sem gastar Wi-Fi)
+
+1. No celular: **Opções do desenvolvedor → Depuração USB** ligada.
+2. Conecte o cabo e **aceite** o aviso "Permitir depuração USB" no celular.
+3. No PC, clique em **Ativar USB (adb reverse)**. O status muda para
+   `● ativo — use 127.0.0.1 no celular`.
+4. No celular: **Receptor (PC) → Conectar por cabo USB** (ele usa `127.0.0.1`).
+
+O equivalente na mão, se preferir terminal:
+
+```
+adb reverse tcp:8765 tcp:8765
+```
+
+Sem `adb` no PC? Baixe o *platform-tools* do Android SDK, ou use o caminho B.
+
+### B) Compartilhamento de rede por USB (sem adb)
+
+1. Celular: **Configurações → Rede e internet → Hotspot e compartilhamento →
+   Compartilhamento de rede por USB**.
+2. O Windows cria um adaptador de rede novo (normalmente `192.168.42.x`).
+3. Na janela do app o IP aparece como **USB: 192.168.42.…** — digite esse IP no celular
+   e conecte normalmente.
+
+Latência tende a ser menor que Wi-Fi e não depende do roteador.
+
+---
+
+## 6. Usar o mapeamento de mãos
+
+1. No ambiente VR, toque em **MÃOS: OFF** → vira **MÃOS: ON** (a câmera liga).
+2. Mostre a mão para a câmera a ~30–60 cm, com fundo que não seja da cor da pele.
+3. O cursor amarelo segue a mão. **Pinça** = fechar a mão (a área de pele cai ~40%) → clique.
+4. Segure a pinça e mova para arrastar janelas, rolar a grade ou redimensionar (canto inferior direito).
+
+Sem mãos? Toque na tela: o dedo vira o cursor e o toque é a pinça.
+
+---
+
+## 7. Vídeo VR
+
+**VÍDEO VR** → escolha o arquivo → o botão **◐** na borda alterna
+**tela plana → 180° → 360° → estéreo lado a lado**; **⤢** é tela cheia; **—** minimiza; **X** fecha.
+
+Para 360°, use arquivos equiretangulares. Estéreo espera par esquerda/direita na mesma imagem.
+
+---
+
+## 8. Solução de problemas
 
 | Sintoma | Causa provável | O que fazer |
 |---|---|---|
-| "PIN recusado pelo PC" | PIN digitado errado ou você clicou em "Novo PIN" | Veja o PIN atual no painel do PC e digite de novo |
-| Celular não conecta | Redes diferentes, firewall ou rede "pública" | Mesmo Wi-Fi; libere o .exe no firewall; marque a rede como privada |
-| Imagem do PC travando | Wi-Fi fraco ou bitrate alto | No painel, reduza FPS (20) ou qualidade (40) e largura (960) |
-| Mãos não detectam | Fundo da cor da pele, pouca luz, câmera suja | Limpe a lente, mude o fundo, aumente a luz — ou use o toque |
-| Cursor pulando | Heurística de pele instável | Aproxime a mão, evite contraluz |
-| Espelhamento pede permissão toda vez | Comportamento do Android (MediaProjection) | É obrigatório pelo sistema; aceite a cada sessão |
-| Vídeo não abre | Codec não suportado pelo celular | Teste outro arquivo (H.264/AAC é o mais seguro) |
-| Tela preta no VR | Acelerômetro travado | Gire o aparelho uma vez e reabra o ambiente |
+| Windows não abre o `.exe` | Bloqueio de arquivo baixado / SmartScreen | Botão direito → Propriedades → **Desbloquear**; ou "Executar assim mesmo" |
+| "Não foi possível abrir a porta 8765" | Outra instância do app aberta | Feche a outra janela e abra de novo |
+| "adb ausente — use o tethering USB" | `adb.exe` não encontrado | Baixe platform-tools ou use o caminho B do USB |
+| "celular não autorizado" | Depuração USB não aceita | Desbloqueie o celular e aceite o aviso de depuração |
+| Celular não conecta por Wi-Fi | Redes diferentes / firewall / rede pública | Mesmo Wi-Fi; libere o `.exe`; marque a rede como privada |
+| "PIN recusado pelo PC" | PIN errado ou você clicou em *Novo PIN* | Veja o PIN atual na janela do PC |
+| Vídeo travando | Wi-Fi fraco ou bitrate alto | Reduza FPS (20), qualidade (40) e largura (960) na janela |
+| Mãos não detectam | Fundo da cor da pele, pouca luz, lente suja | Limpe a lente, mude o fundo, use o toque |
+| Espelhamento pede permissão sempre | Exigência do Android (MediaProjection) | Aceite a cada sessão |
+| Tela preta no VR | Sensor travado | Gire o aparelho e reabra o ambiente |
 
-Log do PC: `%APPDATA%\VRMobileBridge\log.txt` (ou `%LOCALAPPDATA%`).
+Log do PC: **Abrir pasta do log** na janela, ou `%APPDATA%\VRMobileBridge\log.txt`.
 
 ---
 
-## 7. Compilar do código
+## 9. Compilar do código
 
 ```bash
-# Windows (EXE) — cross-compile de qualquer Linux/macOS com Go 1.22+
-cd windows && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+# Windows (EXE) — cross-compile de Linux/macOS com Go 1.22+
+cd windows && ~/go/bin/rsrc -arch amd64 -ico icon.ico -manifest app.manifest -o rsrc.syso
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
   go build -trimpath -ldflags "-s -w -H=windowsgui" -o ../dist/VRMobileBridge.exe .
 
-# Android (APK) — precisa JDK 17+ e Android SDK 34
-cd android && ./gradlew assembleRelease
-# APK em android/app/build/outputs/apk/release/app-release.apk
+# Android (APK) — JDK 17+ e Android SDK 34
+cd android && gradle assembleRelease
 ```
 
-Ou simplesmente `./build.sh` na raiz, que faz os dois e monta o `.xz`.
+Ou `./build.sh 1.1.0` na raiz, que faz os dois e monta o `.xz`.
 
-O app Android **não tem nenhuma dependência externa** (nem AndroidX): OpenGL ES 2.0 puro,
-Camera2 puro, MediaPlayer puro. É o que mantém o APK em 42 KB.
+O app Android não tem **nenhuma dependência externa** (nem AndroidX): OpenGL ES 2.0 puro,
+Camera2 puro, MediaPlayer puro — é o que mantém o APK em 42 KB.
 
 ---
 
-## 8. Estrutura do repositório
+## 10. Estrutura
 
 ```
 android/                      App Android (Java, Gradle, zero dependências)
   app/src/main/java/com/vrmobilebridge/
-    MainActivity.java         Menu inicial
+    MainActivity.java         Menu: VR, vídeo, espelhar, receptor (Wi-Fi e USB)
     vr/VRActivity.java        Ambiente VR: grade, janelas, gestos, vídeo, receptor
     vr/SceneRenderer.java     Render estéreo + distorção de lente (GLES 2.0)
     vr/Panel.java             Retângulo 3D da cena
     gl/GlUtil.java            Shaders, texturas, framebuffer
     gl/TextFactory.java       Texto/ícones -> textura
-    hands/HandTracker.java    Câmera2 + segmentação de pele + pinça
+    hands/HandTracker.java    Camera2 + segmentação de pele + pinça
     net/BridgeClient.java     Cliente TCP do app de PC
     apps/AppCatalog.java      Lista de apps instalados
-windows/                      App Windows (Go, Go-SDK puro, Win32 via syscall)
-  main.go                     Entrada, loop de captura
+windows/                      App Windows (Go puro + Win32 via syscall)
+  main.go                     Entrada e loop de captura
+  gui_windows.go              Janela nativa: status, PIN, USB, desempenho, log
   capture_windows.go          Captura GDI (BitBlt + GetDIBits)
   stream.go                   Servidor TCP, pareamento, frames, comandos
   input_windows.go            Injeção de mouse/teclado
-  ui.go                       Painel web local
+  icon.ico / app.manifest     Ícone e manifesto (DPI, versão)
 docs/PROTOCOL.md              Protocolo de rede entre os dois apps
 build.sh                      Build completo + empacotamento
 ```
 
 ---
 
-## 9. Licença e aviso
+## 11. O que foi testado (e o que não foi)
 
-MIT. É um projeto experimental de VR "faça você mesmo". Use com responsabilidade:
-o modo receptor move o mouse do seu PC a partir do celular.
+**Testado de fato:**
+- Compilação do APK e do EXE, APK válido (`aapt badging`)
+- EXE executado em Windows emulado (Wine + Xvfb), com um gerenciador de janelas:
+  - janela nativa abre, desenha e **se atualiza continuamente** (~2,5 atualizações/s)
+  - botões respondem a clique: *Novo PIN* troca o PIN e registra no log, a caixa
+    "cabeça/mão do celular controla o mouse" liga/desliga, *Ativar USB* executa o
+    `adb reverse` (e explica o que fazer quando o `adb` não está instalado)
+  - status muda para **1 celular conectado** (verde) e as estatísticas sobem ao vivo
+- Protocolo ponta a ponta contra o EXE real: handshake com PIN correto (`OK`) e com PIN
+  errado (`ERR pin`), quadros JPEG reais da tela a ~29 fps (1280×800, ~50 KB por quadro),
+  231 quadros em 8 s; comandos de pose chegando ao PC
+- Teste de loopback do protocolo (handshake, framing, comandos, queda de conexão, troca de PIN)
 
-Feito para rodar em celular intermediário: render estéreo simples, sem filtros caros,
-captura do PC só quando há celular conectado (0% de CPU ociosa).
+**Não testado:** aparelho Android real (o ambiente de build não tem Android nem KVM) e
+Windows real. O primeiro teste em hardware é seu — ajustes finos podem ser necessários.
+
+Se a janela do PC ficar preta ou não atualizar na sua máquina, rode com
+`set VRMB_NOCAP=1` antes de abrir o `.exe`: isso desliga a captura de tela e ajuda a
+isolar o problema (a janela continua funcionando).
+
+## 12. Licença
+
+MIT. Projeto experimental de VR "faça você mesmo". O modo receptor move o mouse do seu PC
+a partir do celular — use com consciência.

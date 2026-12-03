@@ -35,8 +35,8 @@ const (
 	biRGB      = 0
 	dibRGBCols = 0
 
-	srcCopy      = 0x00CC0020
-	capBits      = 0x40000000
+	srcCopy = 0x00CC0020
+	capBits = 0x40000000
 )
 
 type bitmapInfoHeader struct {

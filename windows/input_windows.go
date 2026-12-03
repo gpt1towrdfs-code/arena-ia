@@ -16,14 +16,14 @@ var (
 )
 
 const (
-	mouseEventMove     = 0x0001
-	mouseEventLeftDown = 0x0002
-	mouseEventLeftUp   = 0x0004
+	mouseEventMove      = 0x0001
+	mouseEventLeftDown  = 0x0002
+	mouseEventLeftUp    = 0x0004
 	mouseEventRightDown = 0x0008
 	mouseEventRightUp   = 0x0010
-	mouseEventWheel    = 0x0800
-	keyEventKeyUp      = 0x0002
-	vkEscape           = 0x1B
+	mouseEventWheel     = 0x0800
+	keyEventKeyUp       = 0x0002
+	vkEscape            = 0x1B
 )
 
 type point struct {

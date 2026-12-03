@@ -3,13 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VER="${1:-1.0.0}"
+VER="${1:-1.1.0}"
 ROOT="$(pwd)"
 export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/java-21-openjdk-amd64}"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/.android-sdk}"
 
 echo "▶ 1/3  Windows (EXE)"
-( cd windows && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+( cd windows
+  if command -v rsrc >/dev/null; then rsrc -arch amd64 -ico icon.ico -manifest app.manifest -o rsrc.syso; fi
+  GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
     go build -trimpath -ldflags "-s -w -H=windowsgui" -o "$ROOT/dist/VRMobileBridge_v${VER}.exe" . )
 
 echo "▶ 2/3  Android (APK)"
