@@ -110,6 +110,28 @@ public class SceneRenderer implements GLSurfaceView.Renderer {
 
     // ---- estado --------------------------------------------------------
     private final List<Panel> panels = new java.util.concurrent.CopyOnWriteArrayList<>();
+    // cache de locations: consultar o driver a cada frame custa caro em GPU fraca
+    private final java.util.Map<String, Integer> locCache = new java.util.HashMap<>();
+
+    private int loc(int prog, String name) {
+        String key = prog + ":" + name;
+        Integer v = locCache.get(key);
+        if (v == null) {
+            v = GLES20.glGetUniformLocation(prog, name);
+            locCache.put(key, v);
+        }
+        return v;
+    }
+
+    private int attr(int prog, String name) {
+        String key = "a" + prog + ":" + name;
+        Integer v = locCache.get(key);
+        if (v == null) {
+            v = GLES20.glGetAttribLocation(prog, name);
+            locCache.put(key, v);
+        }
+        return v;
+    }
     private final float[] headRot = new float[16];
     private final float[] proj = new float[16];
     private final float[] view = new float[16];
@@ -289,19 +311,19 @@ public class SceneRenderer implements GLSurfaceView.Renderer {
         GLES20.glUseProgram(distProg);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fbo.tex);
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(distProg, "uTex"), 0);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(distProg, "uK"), lensK);
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(distProg, "uCenter"), 0.5f, 0.5f);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(distProg, "uScale"), 1.0f);
+        GLES20.glUniform1i(loc(distProg, "uTex"), 0);
+        GLES20.glUniform1f(loc(distProg, "uK"), lensK);
+        GLES20.glUniform2f(loc(distProg, "uCenter"), 0.5f, 0.5f);
+        GLES20.glUniform1f(loc(distProg, "uScale"), 1.0f);
 
-        int aPos = GLES20.glGetAttribLocation(distProg, "aPos");
+        int aPos = attr(distProg, "aPos");
         GLES20.glEnableVertexAttribArray(aPos);
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, quadVerts);
 
         int halfW = screenW / 2;
         for (int eye = 0; eye < 2; eye++) {
             GLES20.glViewport(eye * halfW, 0, halfW, screenH);
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(distProg, "uXOff"), eye == 0 ? 0f : 0.5f);
+            GLES20.glUniform1f(loc(distProg, "uXOff"), eye == 0 ? 0f : 0.5f);
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
         }
         GLES20.glDisableVertexAttribArray(aPos);
@@ -341,14 +363,14 @@ public class SceneRenderer implements GLSurfaceView.Renderer {
         for (int i = 0; i < uq.length; i++) {
             luq[i] = GLES20.glGetUniformLocation(quadProg, uq[i]);
         }
-        int qaPos = GLES20.glGetAttribLocation(quadProg, "aPos");
-        int qaUV = GLES20.glGetAttribLocation(quadProg, "aUV");
+        int qaPos = attr(quadProg, "aPos");
+        int qaUV = attr(quadProg, "aUV");
 
-        int[] luo = new int[]{GLES20.glGetUniformLocation(oesProg, "uMVP"),
-                GLES20.glGetUniformLocation(oesProg, "uAlpha"),
-                GLES20.glGetUniformLocation(oesProg, "uTint")};
-        int oaPos = GLES20.glGetAttribLocation(oesProg, "aPos");
-        int oaUV = GLES20.glGetAttribLocation(oesProg, "aUV");
+        int[] luo = new int[]{loc(oesProg, "uMVP"),
+                loc(oesProg, "uAlpha"),
+                loc(oesProg, "uTint")};
+        int oaPos = attr(oesProg, "aPos");
+        int oaUV = attr(oesProg, "aUV");
 
         for (Panel p : panels) {
             if (!p.visible || (p.onlyEye != -1 && p.onlyEye != eye)) {
@@ -368,26 +390,26 @@ public class SceneRenderer implements GLSurfaceView.Renderer {
 
             if (p.oes) {
                 GLES20.glUseProgram(oesProg);
-                GLES20.glUniformMatrix4fv(luo[0], 1, false, mvp, 0);
-                GLES20.glUniform1f(luo[1], p.alpha);
-                GLES20.glUniform4fv(luo[2], 1, p.tint, 0);
-                GLES20.glUniform1f(GLES20.glGetUniformLocation(oesProg, "uUScale"), p.uScale);
-                GLES20.glUniform1f(GLES20.glGetUniformLocation(oesProg, "uUOffset"), p.uOffset);
+                GLES20.glUniformMatrix4fv(loc(oesProg, "uMVP"), 1, false, mvp, 0);
+                GLES20.glUniform1f(loc(oesProg, "uAlpha"), p.alpha);
+                GLES20.glUniform4fv(loc(oesProg, "uTint"), 1, p.tint, 0);
+                GLES20.glUniform1f(loc(oesProg, "uUScale"), p.uScale);
+                GLES20.glUniform1f(loc(oesProg, "uUOffset"), p.uOffset);
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
                 GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, p.texture);
-                GLES20.glUniform1i(GLES20.glGetUniformLocation(oesProg, "uTex"), 0);
+                GLES20.glUniform1i(loc(oesProg, "uTex"), 0);
                 bindQuadOes(oaPos, oaUV);
             } else {
                 GLES20.glUseProgram(quadProg);
-                GLES20.glUniformMatrix4fv(luq[0], 1, false, mvp, 0);
-                GLES20.glUniform1f(luq[2], p.alpha);
-                GLES20.glUniform4fv(luq[3], 1, p.tint, 0);
-                GLES20.glUniform1f(luq[4], p.texture != 0 ? 1f : 0f);
-                GLES20.glUniform1f(GLES20.glGetUniformLocation(quadProg, "uUScale"), p.uScale);
-                GLES20.glUniform1f(GLES20.glGetUniformLocation(quadProg, "uUOffset"), p.uOffset);
+                GLES20.glUniformMatrix4fv(loc(quadProg, "uMVP"), 1, false, mvp, 0);
+                GLES20.glUniform1f(loc(quadProg, "uAlpha"), p.alpha);
+                GLES20.glUniform4fv(loc(quadProg, "uTint"), 1, p.tint, 0);
+                GLES20.glUniform1f(loc(quadProg, "uUseTex"), p.texture != 0 ? 1f : 0f);
+                GLES20.glUniform1f(loc(quadProg, "uUScale"), p.uScale);
+                GLES20.glUniform1f(loc(quadProg, "uUOffset"), p.uOffset);
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, p.texture);
-                GLES20.glUniform1i(luq[1], 0);
+                GLES20.glUniform1i(loc(quadProg, "uTex"), 0);
                 bindQuad(qaPos, qaUV);
             }
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
@@ -443,21 +465,21 @@ public class SceneRenderer implements GLSurfaceView.Renderer {
         int prog = p.oes ? sphereOesProg : sphereProg;
         GLES20.glUseProgram(prog);
         GLES20.glDisable(GLES20.GL_CULL_FACE);
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uMVP"), 1, false, mvp, 0);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uAlpha"), p.alpha);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uUScale"), p.uScale);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uUOffset"), p.uOffset);
+        GLES20.glUniformMatrix4fv(loc(prog, "uMVP"), 1, false, mvp, 0);
+        GLES20.glUniform1f(loc(prog, "uAlpha"), p.alpha);
+        GLES20.glUniform1f(loc(prog, "uUScale"), p.uScale);
+        GLES20.glUniform1f(loc(prog, "uUOffset"), p.uOffset);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         if (p.oes) {
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, p.texture);
         } else {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, p.texture);
         }
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(prog, "uTex"), 0);
+        GLES20.glUniform1i(loc(prog, "uTex"), 0);
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, sphereVbo);
-        int aPos = GLES20.glGetAttribLocation(prog, "aPos");
-        int aUV = GLES20.glGetAttribLocation(prog, "aUV");
+        int aPos = attr(prog, "aPos");
+        int aUV = attr(prog, "aUV");
         GLES20.glEnableVertexAttribArray(aPos);
         GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 20, 0);
         GLES20.glEnableVertexAttribArray(aUV);
@@ -471,8 +493,7 @@ public class SceneRenderer implements GLSurfaceView.Renderer {
     private void drawCursor() {
         float d = 1.4f;
         float th = tanHalfY(), tw = tanHalfX();
-        float cx = cursorNdcX * th * tw * d / tw; // simplifica: x = ndc * tanHalfX * d
-        cx = cursorNdcX * tw * d;
+        float cx = cursorNdcX * tw * d;
         float cy = cursorNdcY * th * d;
         float size = 0.035f * (1f - 0.25f * cursorPinch);
 
@@ -483,16 +504,16 @@ public class SceneRenderer implements GLSurfaceView.Renderer {
         Matrix.multiplyMM(mvp, 0, proj, 0, vp, 0);
 
         GLES20.glUseProgram(quadProg);
-        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(quadProg, "uMVP"), 1, false, mvp, 0);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(quadProg, "uAlpha"), 1f);
-        GLES20.glUniform4fv(GLES20.glGetUniformLocation(quadProg, "uTint"), 1,
+        GLES20.glUniformMatrix4fv(loc(quadProg, "uMVP"), 1, false, mvp, 0);
+        GLES20.glUniform1f(loc(quadProg, "uAlpha"), 1f);
+        GLES20.glUniform4fv(loc(quadProg, "uTint"), 1,
                 new float[]{1f, 0.85f, 0.2f, 1f - 0.3f * cursorPinch}, 0);
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(quadProg, "uUseTex"), 1f);
+        GLES20.glUniform1f(loc(quadProg, "uUseTex"), 1f);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, cursorTex);
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(quadProg, "uTex"), 0);
-        int aPos = GLES20.glGetAttribLocation(quadProg, "aPos");
-        int aUV = GLES20.glGetAttribLocation(quadProg, "aUV");
+        GLES20.glUniform1i(loc(quadProg, "uTex"), 0);
+        int aPos = attr(quadProg, "aPos");
+        int aUV = attr(quadProg, "aUV");
         bindQuad(aPos, aUV);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
     }
