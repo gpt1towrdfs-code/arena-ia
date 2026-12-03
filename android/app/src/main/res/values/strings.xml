@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">VR Mobile Bridge</string>
-    <string name="hands_on">Mãos: LIGADO</string>
-    <string name="hands_off">Mãos: DESLIGADO</string>
-</resources>
