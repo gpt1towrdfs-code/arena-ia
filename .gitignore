@@ -1,0 +1,44 @@
+# ── Toolchains e caches locais (não fazem parte do projeto) ──
+.android-sdk/
+.android/
+.cache/
+.local/
+.npm/
+.gradle/
+.gradle-cache/
+
+# ── Build Android ──────────────────────────────────────
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.iml
+captures/
+
+# ── Build Windows ──────────────────────────────────────
+windows/vrmobilebridge.exe
+*.exe
+*.apk
+*.aab
+*.xz
+
+# ── Artefatos de release (vão só na aba Releases) ──────
+dist/
+
+# ── Editores / sistema ─────────────────────────────────
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+
+# ── Credenciais — NUNCA subir ──────────────────────────
+.git-credentials
+.netrc
+*.pfx
+*.snk
+secrets.json
+.env
+.env.*
+.config/
+.sudo_as_admin_successful
