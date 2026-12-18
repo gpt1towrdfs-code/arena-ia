@@ -46,7 +46,7 @@ jobs:
         run: |
           pip install pyinstxtractor-ng
           Copy-Item C:\v2app\AssistenteVoz.exe .\app.exe
-          pyinstxtractor app.exe
+          python -m pyinstxtractor_ng app.exe
           if (Test-Path .\app.exe_extracted) { "EXTRAIDO OK" } else { "FALHOU EXTRACAO" }
           Get-ChildItem -Recurse .\app.exe_extracted -Filter *.pyc -ErrorAction SilentlyContinue | Measure-Object | Select-Object -ExpandProperty Count
         continue-on-error: true
