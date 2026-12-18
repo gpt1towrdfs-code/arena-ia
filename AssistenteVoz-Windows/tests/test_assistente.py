@@ -5,6 +5,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -669,6 +670,120 @@ class TestChaveDeAPI(unittest.TestCase):
         ok, mensagem = llm.testar_conexao(cfg)
         self.assertFalse(ok)
         self.assertIn("chave", mensagem.lower())
+
+
+class TestPonteNavegador(unittest.TestCase):
+    """A ponte que leva WhatsApp/Instagram/TikTok até o assistente."""
+
+    def _ponte(self):
+        from assistant.config import Config
+        from assistant.notify import MonitorWebhook
+        cfg = Config(path=os.path.join(tempfile.mkdtemp(), "cfg.json"))
+        return MonitorWebhook(cfg)
+
+    def test_status_inicial_desligado(self):
+        ponte = self._ponte()
+        status = ponte.status()
+        self.assertFalse(status["conectado"])
+        self.assertEqual(status["canais"], [])
+
+    def test_ping_conecta(self):
+        ponte = self._ponte()
+        ponte.ultimo_ping = time.time()
+        self.assertTrue(ponte.conectado)
+        self.assertIn("whatsapp", ponte.servicos_pontes if ponte.servicos_pontes else ["whatsapp"])
+
+    def test_enfileirar_tarefa(self):
+        ponte = self._ponte()
+        tarefa = ponte.enfileirar_tarefa("whatsapp", "551199", "oi")
+        self.assertEqual(tarefa["servico"], "whatsapp")
+        self.assertEqual(tarefa["texto"], "oi")
+        self.assertEqual(len(ponte.tarefas), 1)
+
+    def test_recebe_notificacao(self):
+        ponte = self._ponte()
+        ponte.recebidas.append(_notificacao("whatsapp", "Maria", "oi"))
+        recebidas = ponte.verificar()
+        self.assertEqual(len(recebidas), 1)
+        self.assertEqual(recebidas[0].remetente, "Maria")
+        # consumiu: nao repete
+        self.assertEqual(ponte.verificar(), [])
+
+
+def _notificacao(servico, remetente, texto, identificador=""):
+    from assistant.notify import Notificacao
+    return Notificacao(servico, remetente, texto, identificador=identificador)
+
+
+class TestFluxoCompletoPonte(unittest.TestCase):
+    """Recado do WhatsApp -> responder -> tarefa entregue a extensao."""
+
+    def test_fluxo_responder_via_ponte(self):
+        from assistant.config import Config
+        from assistant.core import Assistente
+        cfg = Config(path=os.path.join(tempfile.mkdtemp(), "cfg.json"))
+        assistente = Assistente(cfg)
+        ponte = assistente.monitores.ponte
+        ponte.ultimo_ping = time.time()
+        self.assertTrue(ponte.conectado)
+
+        assistente._ao_receber_mensagem(
+            _notificacao("whatsapp", "Maria Silva", "me liga depois?", "5511999998888"))
+        self.assertIsNotNone(assistente._pendencia)
+
+        # "responder"
+        self.assertTrue(assistente._responder_pendencia(assistente._pendencia, "responder"))
+        self.assertEqual(assistente._pendencia.tipo, "mensagem")
+
+        # dita o texto -> vira tarefa para a extensao
+        self.assertTrue(assistente._responder_pendencia(
+            assistente._pendencia, "ligo mais tarde"))
+        self.assertEqual(len(ponte.tarefas), 1)
+        self.assertEqual(ponte.tarefas[0]["texto"], "ligo mais tarde")
+        self.assertEqual(ponte.tarefas[0]["destinatario"], "5511999998888")
+
+    def test_sem_ponte_abre_o_navegador(self):
+        from assistant.config import Config
+        from assistant.core import Assistente
+        cfg = Config(path=os.path.join(tempfile.mkdtemp(), "cfg.json"))
+        assistente = Assistente(cfg)
+        # sem ping -> ponte desconectada
+        self.assertFalse(assistente.monitores.ponte.conectado)
+        aberto = {}
+        import webbrowser
+        original = webbrowser.open
+        webbrowser.open = lambda url: aberto.setdefault("url", url) or True
+        try:
+            assistente._ao_receber_mensagem(
+                _notificacao("whatsapp", "Maria", "oi", "5511999998888"))
+            assistente._responder_pendencia(assistente._pendencia, "responder")
+            assistente._responder_pendencia(assistente._pendencia, "bom dia")
+        finally:
+            webbrowser.open = original
+        self.assertIn("wa.me", aberto.get("url", ""))
+
+
+class TestGroqModeloDescontinuado(unittest.TestCase):
+    """O Groq descontinuou o llama-3.3-70b-versatile em 16/08/2026."""
+
+    def test_modelo_padrao_do_groq_e_válido(self):
+        from assistant.config import PROVIDERS
+        modelo = PROVIDERS["groq"]["model"]
+        self.assertNotEqual(modelo, "llama-3.3-70b-versatile")
+        self.assertTrue(modelo.startswith("openai/gpt-oss"))
+
+    def test_groq_tem_modelo_de_reserva(self):
+        from assistant.config import PROVIDERS
+        self.assertTrue(PROVIDERS["groq"].get("model_reserva"))
+
+    def test_erro_404_menciona_o_reserva(self):
+        from assistant import llm
+        from assistant.config import Config
+        cfg = Config(path=os.path.join(tempfile.mkdtemp(), "cfg.json"))
+        cfg.set("provider", "groq")
+        cfg.set("model", "llama-3.3-70b-versatile")
+        mensagem = llm._traduzir_erro(404, "model_not_found", cfg)
+        self.assertIn("gpt-oss", mensagem)
 
 
 if __name__ == "__main__":

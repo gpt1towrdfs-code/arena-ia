@@ -806,6 +806,25 @@ class ToolRegistry:
         if not texto:
             return ToolResult(False, "Não recebi o texto da resposta.")
         alvo = notificacao.identificador or notificacao.remetente
+
+        # Se a ponte do navegador estiver conectada, ela envia a mensagem
+        # direto na conversa que já está aberta (WhatsApp/Instagram/TikTok).
+        ponte = self.contexto.get("ponte")
+        if ponte is not None:
+            try:
+                if ponte.conectado:
+                    ponte.enfileirar_tarefa(notificacao.servico, alvo, texto)
+                    self.contexto["notificacao"] = None
+                    return ToolResult(
+                        True,
+                        f"Sim senhor, enviei sua resposta para {notificacao.remetente} "
+                        f"no {info_servico(notificacao.servico)['label']}.",
+                        fala=f"Sim senhor, enviei sua resposta para "
+                             f"{notificacao.remetente}.")
+            except Exception:
+                pass
+
+        # Sem ponte: abre a conversa na web com a mensagem já escrita.
         link = link_conversa(notificacao.servico, alvo, texto)
         if not link:
             return ToolResult(False, f"Não consegui abrir a conversa no "

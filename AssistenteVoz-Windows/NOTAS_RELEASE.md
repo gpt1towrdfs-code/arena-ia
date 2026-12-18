@@ -1,4 +1,32 @@
-## Assistente de Voz v5.1 (Janvis)
+## Assistente de Voz v5.2 (Janvis)
+
+### WhatsApp, Instagram e TikTok agora funcionam de verdade
+
+A v5.1 so monitorava o Gmail (IMAP) e o YouTube (RSS). Os outros canais
+dependiam de um programa externo que nao existia — por isso nada acontecia.
+Agora o programa traz a **ponte do navegador** pronta:
+
+- **Extensao para Chrome/Edge** (pasta `ponte`): le as conversas nao lidas do
+  WhatsApp Web, Instagram e TikTok e entrega o recado ao JARVIS, dizendo o
+  canal e quem mandou.
+- **Respostas voltam pelo mesmo caminho**: quando voce fala "responder" e dita
+  o texto, a extensao escreve e envia na conversa que ja esta aberta.
+- **Status visivel** na aba *Notificacoes*: "Ponte conectada" (verde) ou
+  "Ponte sem resposta" (amarelo), com os botoes para abrir a pasta da ponte
+  e simular um recado de teste.
+- Sem senha, sem token, sem conta de desenvolvedor: a extensao conversa apenas
+  com o assistente local (127.0.0.1:8765).
+
+### Modelo do Groq corrigido
+
+O Groq descontinuou o `llama-3.3-70b-versatile` (o modelo padrao do app) em
+16/08/2026 — por isso o erro "o modelo nao existe em Groq". Agora o padrao e o
+`openai/gpt-oss-120b` (reserva: `gpt-oss-20b`), e o botao **Listar modelos**
+pergunta ao provedor o que ele serve hoje.
+
+### Da v5.1
+
+
 
 ### Correcao da chave de API
 

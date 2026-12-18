@@ -1,0 +1,39 @@
+# Ponte do Assistente de Voz (WhatsApp, Instagram, TikTok)
+
+Esta extensão **não** precisa de senha, token nem conta de desenvolvedor.
+Ela lê as conversas que já estão abertas no seu navegador e entrega os recados
+para o Assistente de Voz, que está rodando no seu PC.
+
+## Como instalar (Chrome ou Edge) — leva 1 minuto
+
+1. Abra o Chrome (ou o Edge) e digite na barra de endereço:
+   `chrome://extensions`  (no Edge: `edge://extensions`)
+2. Ligue o **Modo do desenvolvedor** (canto superior direito).
+3. Clique em **Carregar extensão sem compactação** (ou *Load unpacked*).
+4. Escolha a pasta `ponte` — a que está dentro da pasta do Assistente de Voz
+   (`C:\Program Files\Assistente de Voz\ponte`).
+   No app, o botão **📂 Abrir pasta da ponte** abre essa pasta direto.
+5. Pronto. Va para `web.whatsapp.com`, `instagram.com` ou `tiktok.com`
+   normalmente — a extensão cuida do resto.
+
+## O que ela faz
+
+- **Avisa o Jarvis** sobre mensagens não lidas, dizendo o **canal** e **quem mandou**.
+- **Entrega as respostas**: quando você fala "responder" e dita o texto, a
+  extensão escreve e envia a mensagem na conversa que já está aberta.
+
+## Se não funcionar
+
+- **O status aparece na aba *Notificações* do app**: "Ponte conectada" (verde)
+  ou "Ponte sem resposta" (amarelo). Se estiver amarelo, a extensão não está
+  instalada ou o assistente está fechado.
+- **O botão 🧪 Testar recado** simula uma mensagem: se o Jarvis falar e a lista
+  de recados encher, o problema está no navegador — não no app.
+- A extensão só enxerga as conversas **abertas na aba do navegador** e logged in.
+  Se você não tem o WhatsApp Web aberto, não há o que avisar.
+- Se o navegador pedir permissão para acessar a página, aceite.
+
+## Privacidade
+
+Tudo acontece na sua máquina: a extensão fala só com
+`http://127.0.0.1:8765` (o assistente local). Nada é enviado para a internet.

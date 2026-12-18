@@ -90,11 +90,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "assistentedevoz-v51"
+          $tag = "assistentedevoz-v52"
           $file = Get-ChildItem installer -Filter *.exe | Select-Object -First 1
           gh release view $tag --repo "${{ github.repository }}" *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $file.FullName --clobber --repo "${{ github.repository }}"
           } else {
-            gh release create $tag $file.FullName --repo "${{ github.repository }}" --title "assistente de voz v5.1" --notes-file NOTAS_RELEASE.md
+            gh release create $tag $file.FullName --repo "${{ github.repository }}" --title "assistente de voz v5.2" --notes-file NOTAS_RELEASE.md
           }

@@ -113,10 +113,17 @@ def _traduzir_erro(status: int, detalhe: str, config) -> str:
                 "Verifique se a chave tem crédito e se o modelo "
                 f"'{config.model}' está liberado na sua conta.")
     if status == 404:
+        reserva = config.provider_info.get("model_reserva") or ""
+        if reserva:
+            return (f"O modelo '{config.model}' não existe mais em "
+                    f"{config.provider_info['label']}.\n\n"
+                    "Ele foi descontinuado pelo provedor. Troque o modelo na aba "
+                    f"Inteligência para '{reserva}' (ou clique em "
+                    "'Listar modelos' para ver todos).")
         return (f"O modelo '{config.model}' não existe em "
                 f"{config.provider_info['label']}.\n\n"
-                "Troque o modelo na aba Inteligência (ou use "
-                f"'{config.provider_info['model']}').")
+                "Troque o modelo na aba Inteligência (ou clique em "
+                "'Listar modelos' para ver todos).")
     if status == 429:
         return ("Limite de uso atingido (429).\n\n"
                 "A conta estourou o limite de requisições por minuto "
@@ -127,6 +134,42 @@ def _traduzir_erro(status: int, detalhe: str, config) -> str:
     if status:
         return f"Erro {status} da API: {detalhe[:200]}"
     return detalhe[:300] or "Não consegui falar com a API."
+
+
+def listar_modelos(config) -> tuple:
+    """Pergunta ao provedor quais modelos ele serve. Devolve (lista, erro).
+
+    Serve para: (1) confirmar que a chave funciona, (2) mostrar os modelos
+    que o provedor realmente tem hoje — evitando o erro 404 "modelo não
+    existe", que acontece quando o app usa um modelo descontinuado.
+    """
+    if not config.has_ai:
+        return [], "Nenhuma chave de API informada."
+    try:
+        import requests
+    except ImportError:
+        return [], "A biblioteca 'requests' não está instalada."
+    headers = {"Authorization": f"Bearer {config.api_key}"}
+    url = f"{config.base_url}/models"
+    try:
+        resp = requests.get(url, headers=headers, timeout=30)
+    except Exception as exc:
+        return [], f"Não consegui conectar em {url}.\n\nDetalhe: {exc}"
+    if resp.status_code >= 400:
+        return [], _traduzir_erro(resp.status_code, _extrair_erro(resp), config)
+    try:
+        dados = resp.json()
+    except Exception:
+        return [], "A API respondeu, mas não com JSON válido."
+    itens = dados.get("data") if isinstance(dados, dict) else None
+    if not isinstance(itens, list):
+        return [], "A API não devolveu a lista de modelos."
+    modelos = []
+    for item in itens:
+        if isinstance(item, dict) and item.get("id"):
+            modelos.append(str(item["id"]))
+    modelos.sort()
+    return modelos, ""
 
 
 def testar_conexao(config) -> tuple:

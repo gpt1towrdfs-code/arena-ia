@@ -508,7 +508,18 @@ class MonitorPasta(MonitorBase):
 # Webhook local (POST http://127.0.0.1:8765/notificar)
 # --------------------------------------------------------------------------
 class MonitorWebhook(MonitorBase):
-    """Servidor HTTP local que recebe recados de qualquer ponte."""
+    """Servidor HTTP local: é a ponte entre o navegador e o assistente.
+
+    Endpoints (todos em http://127.0.0.1:8765):
+
+    * ``POST /notificar`` — a extensão manda a mensagem nova que chegou.
+    * ``GET  /tarefas``    — a extensão pergunta se há resposta para enviar.
+    * ``POST /ping``       — a extensão avisa que está viva (batimento).
+    * ``GET  /status``     — o app (ou o usuário) consulta o estado da ponte.
+
+    É esse servidor que faz o WhatsApp, Instagram e TikTok funcionarem: a
+    extensão lê as mensagens da página do navegador e entrega aqui.
+    """
 
     nome = "webhook"
     PORTA = 8765
@@ -518,37 +529,107 @@ class MonitorWebhook(MonitorBase):
         self._servidor = None
         self._thread = None
         self.recebidas: List[Notificacao] = []
+        self.tarefas: List[Dict[str, Any]] = []      # respostas para a extensão enviar
+        self.ultimo_ping: float = 0.0                 # último batimento da extensão
+        self.servicos_pontes: List[str] = []         # canais que a extensão viu
 
     def ativo(self) -> bool:
         return bool(self.config.get("monitor_webhook", True))
 
+    # -------------------------------------------------------------- estado
+    @property
+    def conectado(self) -> bool:
+        """A extensão está conectada (bateu nos últimos 90 segundos)?"""
+        return (time.time() - self.ultimo_ping) < 90
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "conectado": self.conectado,
+            "ultimo_ping": self.ultimo_ping,
+            "canais": list(self.servicos_pontes),
+            "tarefas_pendentes": len(self.tarefas),
+        }
+
+    def enfileirar_tarefa(self, servico: str, destinatario: str, texto: str) -> Dict[str, Any]:
+        """Pede para a extensão enviar uma mensagem por nós."""
+        tarefa = {
+            "servico": servico,
+            "destinatario": destinatario,
+            "texto": texto,
+            "criada_em": time.time(),
+        }
+        self.tarefas.append(tarefa)
+        return tarefa
+
+    # ------------------------------------------------------------- servidor
     def _tratador(self, classe):
-        servidor = self._servidor
+        # O closure segura o próprio monitor (e nao self._servidor, que ainda
+        # e None enquanto o handler esta sendo construido).
+        monitor = self
 
         class Rotina(classe):
+            def _responder(self, codigo, dados):
+                corpo = json.dumps(dados, ensure_ascii=False).encode("utf-8")
+                self.send_response(codigo)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(corpo)))
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.end_headers()
+                self.wfile.write(corpo)
+
+            def do_OPTIONS(self):
+                self._responder(200, {"ok": True})
+
+            def do_GET(self):
+                caminho = (self.path or "/").split("?")[0].rstrip("/") or "/"
+                if caminho == "/status":
+                    self._responder(200, monitor.status())
+                elif caminho == "/tarefas":
+                    # a extensão busca respostas para enviar
+                    pendentes = list(monitor.tarefas)
+                    monitor.tarefas.clear()
+                    self._responder(200, {"tarefas": pendentes})
+                else:
+                    self._responder(404, {"erro": "endpoint desconhecido"})
+
             def do_POST(self):
+                caminho = (self.path or "/").split("?")[0].rstrip("/") or "/"
                 try:
                     tamanho = int(self.headers.get("Content-Length") or 0)
                     corpo = self.rfile.read(tamanho) if tamanho else b"{}"
                     dados = json.loads(corpo.decode("utf-8", "ignore") or "{}")
+                except Exception:
+                    self._responder(400, {"erro": "JSON invalido"})
+                    return
+
+                if caminho == "/ping":
+                    monitor.ultimo_ping = time.time()
+                    canais = dados.get("canais") or []
+                    if isinstance(canais, list):
+                        monitor.servicos_pontes = [str(c) for c in canais]
+                    self._responder(200, {"ok": True, "status": monitor.status()})
+                    return
+
+                if caminho == "/notificar":
                     itens = dados if isinstance(dados, list) else [dados]
                     for item in itens:
                         if not isinstance(item, dict):
                             continue
-                        servidor.recebidas.append(Notificacao(
+                        monitor.recebidas.append(Notificacao(
                             servico=item.get("servico") or item.get("canal") or "outro",
                             remetente=item.get("remetente") or item.get("nome") or "Desconhecido",
                             texto=item.get("texto") or item.get("mensagem") or "",
                             identificador=item.get("identificador") or "",
-                            origem="Webhook local",
+                            origem=item.get("origem") or "Ponte do navegador",
+                            link=item.get("link") or "",
                         ))
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(b'{"ok":true}')
-                except Exception:
-                    self.send_response(400)
-                    self.end_headers()
+                    self._responder(200, {"ok": True})
+                    return
+
+                self._responder(404, {"erro": "endpoint desconhecido"})
+
             def log_message(self, *args):
                 pass
 
@@ -559,11 +640,14 @@ class MonitorWebhook(MonitorBase):
             return
         import http.server
         try:
-            self._servidor = http.server.HTTPServer(("127.0.0.1", self.PORTA), self._tratador(http.server.BaseHTTPRequestHandler))
+            servidor = http.server.ThreadingHTTPServer(
+                ("127.0.0.1", self.PORTA),
+                self._tratador(http.server.BaseHTTPRequestHandler))
         except OSError:
             self._servidor = None
             return
-        self._thread = threading.Thread(target=self._servidor.serve_forever,
+        self._servidor = servidor
+        self._thread = threading.Thread(target=servidor.serve_forever,
                                         name="AssistenteVoz-Webhook", daemon=True)
         self._thread.start()
 
@@ -597,6 +681,7 @@ class MonitorMensagens:
         self._thread: Optional[threading.Thread] = None
         self._parar = threading.Event()
         self._monitores: List[MonitorBase] = []
+        self._ponte: Optional[MonitorWebhook] = None
         self.ultimas: List[Notificacao] = []
 
     def _montar(self) -> None:
@@ -614,7 +699,15 @@ class MonitorMensagens:
                              "e respostas.")
                 self._monitores.append(monitor)
         self._monitores.append(MonitorPasta(self.config))
-        self._monitores.append(MonitorWebhook(self.config))
+        self._ponte = MonitorWebhook(self.config)
+        self._monitores.append(self._ponte)
+
+    @property
+    def ponte(self) -> MonitorWebhook:
+        """A ponte com o navegador (WhatsApp, Instagram, TikTok)."""
+        if self._ponte is None:
+            self._ponte = MonitorWebhook(self.config)
+        return self._ponte
 
     def iniciar(self) -> None:
         if self._thread is not None and self._thread.is_alive():

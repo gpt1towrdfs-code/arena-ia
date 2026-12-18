@@ -1,4 +1,4 @@
-# Assistente de Voz (Janvis) — Windows — v5.1
+# Assistente de Voz (Janvis) — Windows — v5.2
 
 Assistente de voz que controla o computador pela fala. Você diz:
 
@@ -11,6 +11,44 @@ E ele responde, com a voz do Jarvis:
 …e abre o programa. Quando você **chama** o Jarvis, um **pop-up no topo da
 tela** mostra o status (ouvindo → processando → executando → falando) e some
 sozinho depois da resposta.
+
+---
+
+## Novidades da v5.2 — WhatsApp, Instagram e TikTok de verdade
+
+### 1. A ponte do navegador (o que faltava)
+
+Até a v5.1 o app **não conseguia** ver as mensagens do WhatsApp, Instagram e
+TikTok: ele só sabia ler o Gmail (IMAP) e o YouTube (RSS). Para os outros
+canais existia só um gancho para programas externos — e como nada externo
+existia, nada acontecia. Agora o app traz a **ponte** pronta:
+
+| Passo | O que fazer |
+|---|---|
+| 1 | Abra `chrome://extensions` (ou `edge://extensions`) |
+| 2 | Ligue o **Modo do desenvolvedor** |
+| 3 | **Carregue a extensão sem compactação** e escolha a pasta `ponte` do programa |
+| 4 | Abra o WhatsApp Web / Instagram / TikTok normalmente |
+
+A aba **Notificações** mostra o estado da ponte a todo momento:
+
+- 🟢 **Ponte conectada** —_channels ativos, recados chegando;
+- 🟡 **Ponte sem resposta** — a extensão não está instalada ou o app está fechado;
+- o botão **🧪 Testar recado** simula uma mensagem para você ver o fluxo inteiro
+  funcionando (Jarvis falando + recado na lista) antes de depender do navegador.
+
+A ponte **não pede senha, token nem conta de desenvolvedor** — é uma extensão
+local que conversa apenas com `http://127.0.0.1:8765` (o próprio assistente).
+As respostas que o Jarvis dita voltam pelo mesmo caminho e são enviadas
+direto na conversa que já está aberta.
+
+### 2. Modelo do Groq corrigido
+
+O Groq **descontinuou** o `llama-3.3-70b-versatile` em 16/08/2026 — era o
+modelo padrão do app, e por isso dava o erro *"o modelo não existe em Groq"*.
+Agora o padrão é o `openai/gpt-oss-120b` (com `gpt-oss-20b` de reserva), e há
+o botão **📋 Listar modelos**, que pergunta ao provedor quais modelos ele
+serve hoje e deixa você escolher com um clique.
 
 ---
 
@@ -102,7 +140,7 @@ Aba **Contas** → serviço + identificador (+ senha de app no Gmail).
 |---|---|
 | **Gmail** | Polling real via IMAP (`imap.gmail.com`). Use a *senha de app* do Google. |
 | **YouTube** | Feed RSS do canal: avisa sobre vídeos novos. |
-| **WhatsApp / Instagram / TikTok** | Use a **ponte local** (aba Contas): solte um `.json` em `%APPDATA%\AssistenteVoz\inbox` ou envie `POST http://127.0.0.1:8765/notificar`. |
+| **WhatsApp / Instagram / TikTok** | Pela **ponte do navegador** (aba Notificações): instale a extensão da pasta `ponte` e o JARVIS avisa das mensagens não lidas — e envia as respostas que você ditar. |
 | **Qualquer outro** | O mesmo: a ponte local entrega o recado no formato que você quiser. |
 
 Formato do recado (JSON):
@@ -146,7 +184,7 @@ ou na variável `ASSISTENTEVOZ_API_KEY`.
 
 ## Como usar
 
-1. Instale o `SetupAssistenteVoz.5.1.exe` (o instalador remove a versão antiga).
+1. Instale o `SetupAssistenteVoz.5.2.exe` (o instalador remove a versão antiga).
 2. Abra o **Assistente de Voz** — ele já começa a escutar.
 3. Aba **Inteligência** → cole a chave de API → *Salvar* → *Testar conexão*.
 4. Aba **Contas** → cadastre Gmail (com senha de app), o YouTube (com o e-mail
@@ -216,7 +254,9 @@ AssistenteVoz-Windows/
 │   ├── hotkey.py           # hotkey global
 │   ├── audiobridge.py      # integração com o AudioBridge (Android)
 │   └── core.py             # ciclo: ativação -> comando -> ferramenta -> fala
-└── tests/                  # 82 testes automatizados
+├── ponte/                  # extensao de navegador (WhatsApp/Instagram/TikTok)
+│                           #   manifest.json | content.js | background.js | popup.html
+└── tests/                  # 91 testes automatizados
 ```
 
 ## Rodar sem instalar

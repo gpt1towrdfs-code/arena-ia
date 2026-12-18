@@ -89,6 +89,7 @@ class Assistente:
         self.vad = VoiceActivity()
         self.monitores = MonitorMensagens(config, self.contas, self._ao_receber_mensagem,
                                           logger=self.log)
+        self.contexto["ponte"] = self.monitores.ponte
         self.hotkey_mute = HotkeyGlobal("alt+m", self._alternar_mute)
         self.mutado = False
 

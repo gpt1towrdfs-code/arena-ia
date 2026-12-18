@@ -24,7 +24,11 @@ PROVIDERS: Dict[str, Dict[str, str]] = {
     "groq": {
         "label": "Groq",
         "base_url": "https://api.groq.com/openai/v1",
-        "model": "llama-3.3-70b-versatile",
+        # llama-3.3-70b-versatile foi descontinuado pelo Groq em 16/08/2026
+        # (agora responde 404 "model_not_found"). O padrao do Groq hoje e o
+        # gpt-oss-120b, com o 20b como reserva.
+        "model": "openai/gpt-oss-120b",
+        "model_reserva": "openai/gpt-oss-20b",
         "whisper_model": "whisper-large-v3-turbo",
         "tts_model": "",
         "hint": "https://console.groq.com/keys",

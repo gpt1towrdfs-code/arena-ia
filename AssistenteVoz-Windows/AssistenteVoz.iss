@@ -3,7 +3,7 @@
 ; (desinstalador, pasta, atalhos, registro e processos em execução).
 
 #define AppName "Assistente de Voz"
-#define AppVersion "5.1"
+#define AppVersion "5.2"
 #define AppExe "AssistenteVoz.exe"
 
 [Setup]
@@ -15,7 +15,7 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 OutputDir=installer
-OutputBaseFilename=SetupAssistenteVoz.5.1
+OutputBaseFilename=SetupAssistenteVoz.5.2
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -44,6 +44,9 @@ Source: "adb\*"; DestDir: "{app}\adb"; Flags: ignoreversion recursesubdirs creat
 Source: "modelos\*"; DestDir: "{app}\modelos"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 ; Tesseract (OCR): le o texto da tela para clicar em menus e botoes.
 Source: "tesseract\*"; DestDir: "{app}\tesseract"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+; Ponte do navegador: extensao do Chrome/Edge que leva WhatsApp, Instagram e
+; TikTok ate o assistente (e traz as respostas de volta).
+Source: "ponte\*"; DestDir: "{app}\ponte"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"

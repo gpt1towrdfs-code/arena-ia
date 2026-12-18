@@ -17,6 +17,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Any, Dict, List, Optional
@@ -231,6 +232,8 @@ class App(tk.Tk):
         acoes.grid(row=6, column=0, columnspan=3, sticky="w", padx=10, pady=(4, 10))
         ttk.Button(acoes, text="💾  Salvar", command=self._salvar_config).pack(side="left", padx=(0, 8))
         ttk.Button(acoes, text="🔌  Testar conexão", command=self._testar_ia).pack(side="left", padx=(0, 8))
+        ttk.Button(acoes, text="📋  Listar modelos", command=self._listar_modelos).pack(side="left",
+                                                                                      padx=(0, 8))
         ttk.Button(acoes, text="🗑  Apagar chave", command=self._apagar_chave).pack(side="left")
 
         voz = ttk.LabelFrame(aba, text="Voz e reconhecimento")
@@ -608,7 +611,42 @@ class App(tk.Tk):
         aba = ttk.Frame(self.notebook)
         self.notebook.add(aba, text="Notificações")
 
-        ttk.Label(aba, text="Recados recebidos", anchor="w").pack(fill="x", padx=18, pady=(18, 4))
+        # --- status da ponte (WhatsApp / Instagram / TikTok) ---------------
+        quadro_ponte = ttk.LabelFrame(aba, text="Ponte do navegador "
+                                                "(WhatsApp, Instagram, TikTok)")
+        quadro_ponte.pack(fill="x", padx=18, pady=(18, 8))
+        self.lbl_status_ponte = ttk.Label(quadro_ponte, text="Verificando…", anchor="w")
+        self.lbl_status_ponte.grid(row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(6, 2))
+        ttk.Label(quadro_ponte,
+                  text="Instale a extensão 'Assistente de Voz — Ponte' no Chrome/Edge "
+                       "(abra chrome://extensions, ative o Modo do desenvolvedor e "
+                       "carregue a pasta 'ponte' do programa).",
+                  wraplength=860, foreground="#90A4AE").grid(row=1, column=0, columnspan=2,
+                                                              sticky="w", padx=10, pady=(0, 6))
+        acoes_ponte = ttk.Frame(quadro_ponte)
+        acoes_ponte.grid(row=2, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 10))
+        ttk.Button(acoes_ponte, text="🔄 Verificar ponte",
+                   command=self._verificar_ponte).pack(side="left", padx=(0, 8))
+        ttk.Button(acoes_ponte, text="📂 Abrir pasta da ponte",
+                   command=self._abrir_pasta_ponte).pack(side="left", padx=(0, 8))
+        ttk.Button(acoes_ponte, text="🧪 Testar recado",
+                   command=self._testar_recado).pack(side="left")
+
+        # campos do teste manual
+        teste = ttk.Frame(quadro_ponte)
+        teste.grid(row=3, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 10))
+        ttk.Label(teste, text="Remetente:").pack(side="left")
+        self.ent_teste = ttk.Entry(teste, width=20)
+        self.ent_teste.insert(0, "Maria Silva")
+        self.ent_teste.pack(side="left", padx=6)
+        ttk.Label(teste, text="Canal:").pack(side="left", padx=(10, 0))
+        self.cmb_teste_servico = ttk.Combobox(teste, state="readonly", width=14,
+                                              values=["whatsapp", "instagram", "tiktok",
+                                                      "gmail", "youtube"])
+        self.cmb_teste_servico.current(0)
+        self.cmb_teste_servico.pack(side="left", padx=6)
+
+        ttk.Label(aba, text="Recados recebidos", anchor="w").pack(fill="x", padx=18, pady=(10, 4))
         colunas = ("hora", "servico", "remetente", "texto")
         self.tree_notificacoes = ttk.Treeview(aba, columns=colunas, show="headings", height=8)
         for col, titulo, largura in (("hora", "Hora", 80), ("servico", "Serviço", 110),
@@ -641,6 +679,44 @@ class App(tk.Tk):
                    command=self._preencher_lembretes).pack(side="left")
 
         self._notificacoes: List[Dict[str, Any]] = []
+
+    def _verificar_ponte(self) -> None:
+        """Consulta o status da ponte do navegador."""
+        ponte = self.assistente.monitores.ponte
+        ponte.iniciar()
+        status = ponte.status()
+        if status["conectado"]:
+            canais = ", ".join(status["canais"]) or "todos"
+            self.lbl_status_ponte.configure(
+                text=f"✅ Ponte conectada — canais: {canais}", foreground="#4CAF50")
+        else:
+            self.lbl_status_ponte.configure(
+                text="⚠️ Ponte sem resposta. A extensão não está instalada/ligada "
+                     "— o WhatsApp, Instagram e TikTok não vão avisar.",
+                foreground="#FFA000")
+
+    def _abrir_pasta_ponte(self) -> None:
+        pasta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ponte")
+        if not os.path.isdir(pasta):
+            messagebox.showinfo("Ponte", f"Pasta não encontrada:\n{pasta}")
+            return
+        try:
+            if os.name == "nt":
+                os.startfile(pasta)  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(["xdg-open", pasta])
+        except Exception as exc:
+            messagebox.showerror("Ponte", f"Não consegui abrir a pasta:\n{exc}")
+
+    def _testar_recado(self) -> None:
+        """Simula uma mensagem chegando, para testar o fluxo inteiro."""
+        from assistant.notify import Notificacao
+        nome = self.ent_teste.get().strip() or "Maria Silva"
+        servico = self.cmb_teste_servico.get().strip() or "whatsapp"
+        notificacao = Notificacao(servico, nome, "Oi Jarvis, tudo bem?",
+                                  identificador=nome, origem="Teste manual")
+        self.assistente._ao_receber_mensagem(notificacao)
+        self._log(f"🧪 Recado de teste de {nome} ({servico}).")
 
     def _preencher_notificacoes(self) -> None:
         for item in self.tree_notificacoes.get_children():
@@ -878,6 +954,65 @@ class App(tk.Tk):
         else:
             messagebox.showerror("Inteligência artificial", mensagem)
 
+    def _listar_modelos(self) -> None:
+        """Pergunta ao provedor quais modelos ele serve hoje."""
+        self._salvar_config()
+        if not self.config.has_ai:
+            messagebox.showinfo("Inteligência artificial",
+                                "Informe uma chave de API para listar os modelos.")
+            return
+
+        def _tarefa():
+            from assistant import llm
+            modelos, erro = llm.listar_modelos(self.config)
+            self._fila_ui.put("__modelos__:" + ("|".join(modelos) if not erro else "ERRO:" + erro))
+
+        threading.Thread(target=_tarefa, daemon=True).start()
+
+    def _resultado_modelos(self, modelos: List[str], erro: str) -> None:
+        if erro:
+            messagebox.showerror("Inteligência artificial", erro)
+            return
+        if not modelos:
+            messagebox.showinfo("Inteligência artificial",
+                                "O provedor não devolveu nenhum modelo.")
+            return
+        janela = tk.Toplevel(self)
+        janela.title("Modelos disponíveis")
+        janela.geometry("520x420")
+        janela.configure(bg="#0E1A24")
+        ttk.Label(janela, text="Escolha o modelo que o Jarvis deve usar:",
+                  foreground="#E6F7FF").pack(anchor="w", padx=16, pady=(14, 6))
+        lista = tk.Listbox(janela, font=("Consolas", 10), bg="#12303F", fg="#E6F7FF",
+                           selectbackground="#2196F3", highlightthickness=0)
+        lista.pack(fill="both", expand=True, padx=16, pady=6)
+        for modelo in modelos:
+            lista.insert("end", modelo)
+        # já seleciona o modelo configurado
+        atual = self.config.model
+        for i, modelo in enumerate(modelos):
+            if modelo == atual:
+                lista.selection_set(i)
+                lista.see(i)
+                break
+
+        def _usar():
+            selecao = lista.curselection()
+            if not selecao:
+                messagebox.showinfo("Modelos", "Escolha um modelo primeiro.")
+                return
+            self.ent_modelo.delete(0, "end")
+            self.ent_modelo.insert(0, modelos[selecao[0]])
+            self.config.set("model", modelos[selecao[0]])
+            self.config.save()
+            janela.destroy()
+            self._log(f"Modelo escolhido: {modelos[selecao[0]]}")
+
+        botoes = ttk.Frame(janela)
+        botoes.pack(fill="x", padx=16, pady=(4, 14))
+        ttk.Button(botoes, text="Usar este modelo", command=_usar).pack(side="left")
+        ttk.Button(botoes, text="Fechar", command=janela.destroy).pack(side="left", padx=8)
+
     def _chave_digitada(self, _evento=None) -> None:
         """Detecta o provedor pelo prefixo da chave enquanto o usuário digita."""
         chave = self.ent_chave.get().strip()
@@ -998,6 +1133,14 @@ class App(tk.Tk):
     def _poll(self) -> None:
         if self._closing:
             return
+        # Status da ponte (WhatsApp/Instagram/TikTok) — atualiza 1x por segundo
+        agora = time.monotonic()
+        if agora - getattr(self, "_ultimo_status_ponte", 0) > 5:
+            self._ultimo_status_ponte = agora
+            try:
+                self._verificar_ponte()
+            except Exception:
+                pass
         # Logs e ações enfileirados pelas threads de fundo
         while True:
             try:
@@ -1006,6 +1149,12 @@ class App(tk.Tk):
                 break
             if item == "__atualizar_programas__":
                 self._preencher_programas()
+            elif item.startswith("__modelos__:"):
+                carga = item[len("__modelos__:"):]
+                if carga.startswith("ERRO:"):
+                    self._resultado_modelos([], carga[5:])
+                else:
+                    self._resultado_modelos([m for m in carga.split("|") if m], "")
             else:
                 self._log(item)
         for evento in self.assistente.drenar():
