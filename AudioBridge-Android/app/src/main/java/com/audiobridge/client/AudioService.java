@@ -17,6 +17,7 @@ public class AudioService extends Service {
     static final String ACTION_START = "com.audiobridge.client.START";
     static final String ACTION_STOP = "com.audiobridge.client.STOP";
     private static final int NOTIF_ID = 1;
+    private static final int FLAG_IMMUTABLE_COMPAT = 67108864; // PendingIntent.FLAG_IMMUTABLE (API 23+)
     private static final String CHANNEL_ID = "audiobridge";
 
     interface UiCallback {
@@ -136,10 +137,10 @@ public class AudioService extends Service {
     private Notification buildNotification(int state, String text) {
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent contentIntent = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent contentIntent = PendingIntent.getActivity(this, 0, open, FLAG_IMMUTABLE_COMPAT);
 
         Intent stop = new Intent(this, AudioService.class).setAction(ACTION_STOP);
-        PendingIntent stopIntent = PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent stopIntent = PendingIntent.getService(this, 1, stop, FLAG_IMMUTABLE_COMPAT);
 
         String title = state == AudioReceiver.STATE_PLAYING
                 ? "AudioBridge: tocando áudio do PC" : "AudioBridge";

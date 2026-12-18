@@ -45,6 +45,16 @@ jobs:
       - name: Renomear APK
         run: cp app/build/outputs/apk/debug/app-debug.apk AudioBridge-1.1.apk
 
+      - name: Verificar compatibilidade (Android 5.0+ e assinatura v1+v2)
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BT=$(ls -d "$SDK"/build-tools/34.0.0 2>/dev/null || ls -d "$SDK"/build-tools/* | tail -1)
+          "$BT/aapt" dump badging AudioBridge-1.1.apk | grep -E "sdkVersion|package:"
+          "$BT/apksigner" verify --min-sdk-version 21 --verbose AudioBridge-1.1.apk | tee /tmp/sig.txt
+          grep -q "Verified using v1 scheme (JAR signing): true" /tmp/sig.txt
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" /tmp/sig.txt
+
       - uses: actions/upload-artifact@v4
         with:
           name: AudioBridge-1.1-apk
