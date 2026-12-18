@@ -1,4 +1,4 @@
-# Assistente de Voz (Janvis) — Windows — v5
+# Assistente de Voz (Janvis) — Windows — v5.1
 
 Assistente de voz que controla o computador pela fala. Você diz:
 
@@ -11,6 +11,19 @@ E ele responde, com a voz do Jarvis:
 …e abre o programa. Quando você **chama** o Jarvis, um **pop-up no topo da
 tela** mostra o status (ouvindo → processando → executando → falando) e some
 sozinho depois da resposta.
+
+---
+
+## Novidades da v5.1 — chave de API mais fácil
+
+- **Detecta o provedor sozinho**: cole a chave e o app escolhe o provedor certo
+  (`gsk_` → Groq, `sk-or-` → OpenRouter, `AIza` → Gemini, `sk-` → OpenAI) e
+  preenche a URL base e o modelo.
+- **Diagnóstico claro**: o botão *Testar conexão* agora diz **exatamente** o que
+  está errado — chave recusada, chave incompleta, modelo inexistente, limite de
+  uso, sem permissão — em vez de falhar em silêncio.
+- **Chave pela metade**: o app avisa quando o tamanho da chave não bate com o do
+  provedor (a do Groq tem 52 caracteres).
 
 ---
 
@@ -133,7 +146,7 @@ ou na variável `ASSISTENTEVOZ_API_KEY`.
 
 ## Como usar
 
-1. Instale o `SetupAssistenteVoz.5.exe` (o instalador remove a versão antiga).
+1. Instale o `SetupAssistenteVoz.5.1.exe` (o instalador remove a versão antiga).
 2. Abra o **Assistente de Voz** — ele já começa a escutar.
 3. Aba **Inteligência** → cole a chave de API → *Salvar* → *Testar conexão*.
 4. Aba **Contas** → cadastre Gmail (com senha de app), o YouTube (com o e-mail
@@ -203,7 +216,7 @@ AssistenteVoz-Windows/
 │   ├── hotkey.py           # hotkey global
 │   ├── audiobridge.py      # integração com o AudioBridge (Android)
 │   └── core.py             # ciclo: ativação -> comando -> ferramenta -> fala
-└── tests/                  # 74 testes automatizados
+└── tests/                  # 82 testes automatizados
 ```
 
 ## Rodar sem instalar

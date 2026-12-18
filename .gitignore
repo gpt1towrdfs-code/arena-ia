@@ -1,0 +1,14 @@
+# Configurações locais (nunca versionar)
+config.json
+*.local.json
+.env
+
+# Builds
+build/
+dist/
+installer/
+*.spec
+__pycache__/
+*.py[cod]
+.venv/
+venv/

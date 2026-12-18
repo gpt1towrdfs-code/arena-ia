@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from assistant import __version__  # noqa: E402
 from assistant.accounts import info_servico, servicos_disponiveis  # noqa: E402
-from assistant.config import EDGE_VOICES, PROVIDERS, Config  # noqa: E402
+from assistant.config import EDGE_VOICES, PROVIDERS, Config, detectar_provedor  # noqa: E402
 from assistant.core import Assistente  # noqa: E402
 from assistant.hotkey import HotkeyGlobal  # noqa: E402
 from assistant.overlay import StatusOverlay  # noqa: E402
@@ -209,6 +209,7 @@ class App(tk.Tk):
         ttk.Label(quadro, text="Chave da API:").grid(row=1, column=0, sticky="w", padx=10, pady=6)
         self.ent_chave = ttk.Entry(quadro, width=42, show="•")
         self.ent_chave.grid(row=1, column=1, sticky="w", padx=6)
+        self.ent_chave.bind("<KeyRelease>", self._chave_digitada)
         self.btn_ver_chave = ttk.Button(quadro, text="Mostrar", width=9,
                                         command=self._alternar_visibilidade_chave)
         self.btn_ver_chave.grid(row=1, column=2, padx=6)
@@ -866,25 +867,37 @@ class App(tk.Tk):
 
         def _tarefa():
             from assistant import llm
-            resposta = llm.chat(
-                [{"role": "system", "content": "Responda apenas com a palavra OK."},
-                 {"role": "user", "content": "teste"}],
-                self.config, max_tokens=10)
-            ok = bool(resposta and "ok" in resposta.lower())
-            self.after(0, lambda: self._resultado_teste_ia(ok, resposta))
+            ok, mensagem = llm.testar_conexao(self.config)
+            self.after(0, lambda: self._resultado_teste_ia(ok, mensagem))
 
         threading.Thread(target=_tarefa, daemon=True).start()
 
-    def _resultado_teste_ia(self, ok: bool, resposta: str) -> None:
+    def _resultado_teste_ia(self, ok: bool, mensagem: str) -> None:
         if ok:
-            messagebox.showinfo("Inteligência artificial",
-                                f"Conexão OK!\n\nProvedor: {self.config.provider_info['label']}\n"
-                                f"Modelo: {self.config.model}")
+            messagebox.showinfo("Inteligência artificial", mensagem)
         else:
-            messagebox.showerror("Inteligência artificial",
-                                 "Não consegui falar com a API.\n\n"
-                                 "Confira a chave, a URL base e o modelo.\n\n"
-                                 f"Resposta: {truncate(resposta or '(vazia)', 200)}")
+            messagebox.showerror("Inteligência artificial", mensagem)
+
+    def _chave_digitada(self, _evento=None) -> None:
+        """Detecta o provedor pelo prefixo da chave enquanto o usuário digita."""
+        chave = self.ent_chave.get().strip()
+        if not chave:
+            return
+        provedor = detectar_provedor(chave)
+        if not provedor:
+            return
+        provedores = list(PROVIDERS.keys())
+        atual = self.cmb_provedor.current()
+        atual_id = provedores[atual] if 0 <= atual < len(provedores) else "openai"
+        if atual_id == provedor:
+            return
+        # Só troca se o usuário não tiver escolhido outro provedor de propósito.
+        if str(self.config.get("provider") or "openai") in ("", "openai", provedor):
+            self.cmb_provedor.current(provedores.index(provedor))
+            self._provedor_mudou()
+        self.lbl_dica_chave.config(
+            text=f"Provedor detectado: {PROVIDERS[provedor]['label']} — "
+                 f"chaves em {PROVIDERS[provedor]['hint']}")
 
     def _comando_direto(self, ferramenta: str, argumentos: dict) -> None:
         """Executa uma ferramenta sem falar (teste pelos botões)."""

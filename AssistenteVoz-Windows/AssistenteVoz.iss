@@ -3,7 +3,7 @@
 ; (desinstalador, pasta, atalhos, registro e processos em execução).
 
 #define AppName "Assistente de Voz"
-#define AppVersion "5.0"
+#define AppVersion "5.1"
 #define AppExe "AssistenteVoz.exe"
 
 [Setup]
@@ -15,7 +15,7 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 OutputDir=installer
-OutputBaseFilename=SetupAssistenteVoz.5
+OutputBaseFilename=SetupAssistenteVoz.5.1
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

@@ -1,4 +1,19 @@
-## Assistente de Voz v5 (Janvis)
+## Assistente de Voz v5.1 (Janvis)
+
+### Correcao da chave de API
+
+- **Detecta o provedor sozinho**: cole a chave e o app escolhe o provedor certo
+  (`gsk_` -> Groq, `sk-or-` -> OpenRouter, `AIza` -> Gemini, `sk-` -> OpenAI),
+  ja com a URL base e o modelo preenchidos.
+- **Diagnostico claro**: o botao *Testar conexao* agora diz exatamente o que
+  esta errado (chave recusada, chave incompleta, modelo inexistente, limite de
+  uso, sem permissao) em vez de falhar em silencio.
+- **Detecta chave copiada pela metade**: avisa quando o tamanho da chave nao
+  bate com o do provedor (a do Groq tem 52 caracteres).
+
+### O que veio na v5
+
+Todas as funcionalidades do app original, de volta:
 
 Atualizacao que junta **todas as funcionalidades do app original** com as novas:
 

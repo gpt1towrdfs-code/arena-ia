@@ -129,6 +129,56 @@ def config_path() -> str:
     return os.path.join(config_dir(), "config.json")
 
 
+# Prefixos das chaves de cada provedor -> detecção automática na interface.
+PREFIXOS_PROVEDOR: Dict[str, str] = {
+    "gsk_": "groq",            # Groq
+    "sk-or-": "openrouter",    # OpenRouter
+    "aiza": "gemini",          # Google Gemini
+    "sk-": "openai",           # OpenAI
+    "sk-proj-": "openai",      # OpenAI (projetos)
+    "hf_": "custom",           # Hugging Face
+}
+
+
+def detectar_provedor(chave: str) -> Optional[str]:
+    """Descobre o provedor pelo prefixo da chave.
+
+    'gsk_...' -> Groq, 'sk-or-...' -> OpenRouter, 'AIza...' -> Gemini,
+    'sk-...' -> OpenAI. Devolve None quando não dá para adivinhar.
+    """
+    chave = (chave or "").strip().lower()
+    if not chave:
+        return None
+    for prefixo, provedor in sorted(PREFIXOS_PROVEDOR.items(), key=lambda i: -len(i[0])):
+        if chave.startswith(prefixo):
+            return provedor
+    return None
+
+
+# Tamanho típico das chaves de cada provedor (serve para detectar chave
+# copiada pela metade — um erro muito comum ao colar de uma página da web).
+TAMANHO_ESPERADO: Dict[str, int] = {
+    "groq": 52,        # gsk_ + 48 caracteres
+    "openai": 51,     # sk-... (ou sk-proj-...)
+    "openrouter": 73,  # sk-or-v1- + 64 caracteres
+    "gemini": 39,      # AIza + 35 caracteres
+}
+
+
+def chave_parece_incompleta(chave: str, provedor: str) -> bool:
+    """True quando a chave é curta demais para ser do provedor indicado.
+
+    Exemplo real: uma chave do Groq copiada pela metade (36 caracteres em vez
+    de 52) é recusada pelo servidor sem explicar por quê.
+    """
+    chave = (chave or "").strip()
+    esperado = TAMANHO_ESPERADO.get(provedor or "", 0)
+    if not esperado or len(chave) >= esperado:
+        return False
+    # Só accuse se a chave for pelo menos metade do tamanho normal.
+    return len(chave) * 2 >= esperado
+
+
 class Config:
     """Preferências do assistente, com carregamento/salvamento atômico."""
 

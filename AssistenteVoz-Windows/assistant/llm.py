@@ -61,6 +61,114 @@ def _extract_json(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+class ErroIA(Exception):
+    """Erro de comunicação com a API de IA, com mensagem em português."""
+
+    def __init__(self, mensagem: str, status: int = 0, detalhe: str = ""):
+        super().__init__(mensagem)
+        self.mensagem = mensagem
+        self.status = status
+        self.detalhe = detalhe
+
+
+def _extrair_erro(resp) -> str:
+    """Pega a mensagem de erro que a API devolveu (em português, se possível)."""
+    try:
+        corpo = resp.json()
+    except Exception:
+        return (resp.text or "")[:300]
+    if isinstance(corpo, dict):
+        erro = corpo.get("error")
+        if isinstance(erro, dict):
+            return str(erro.get("message") or erro.get("detail") or corpo)[:300]
+        if isinstance(erro, str):
+            return erro[:300]
+        if corpo.get("detail"):
+            return str(corpo["detail"])[:300]
+        return str(corpo)[:300]
+    return str(corpo)[:300]
+
+
+def _traduzir_erro(status: int, detalhe: str, config) -> str:
+    """Traduz o erro da API em algo que o usuário entenda."""
+    detalhe = (detalhe or "").lower()
+    if status in (401, 403):
+        from .config import chave_parece_incompleta
+        if chave_parece_incompleta(config.api_key, config.provider):
+            from .config import TAMANHO_ESPERADO
+            esperado = TAMANHO_ESPERADO.get(config.provider, 0)
+            return ("A chave parece estar INCOMPLETA.\n\n"
+                    f"Você colou {len(config.api_key)} caracteres, mas uma chave "
+                    f"do {config.provider_info['label']} tem {esperado}.\n\n"
+                    "Isso acontece quando a chave é copiada pela metade ou quando "
+                    "a página de origem mostra só o começo dela.\n\n"
+                    "Copie a chave inteira em " + config.provider_info["hint"])
+        if "invalid api key" in detalhe or "invalid_api_key" in detalhe \
+                or "unauthorized" in detalhe or "incorrect api key" in detalhe:
+            return ("A chave de API foi recusada pelo provedor "
+                    f"({config.provider_info['label']}).\n\n"
+                    "Ela pode estar incompleta, expirada ou revogada.\n"
+                    "Copie de novo em " + config.provider_info["hint"])
+        return (f"Sem permissão para usar a chave ({config.provider_info['label']}).\n\n"
+                "Verifique se a chave tem crédito e se o modelo "
+                f"'{config.model}' está liberado na sua conta.")
+    if status == 404:
+        return (f"O modelo '{config.model}' não existe em "
+                f"{config.provider_info['label']}.\n\n"
+                "Troque o modelo na aba Inteligência (ou use "
+                f"'{config.provider_info['model']}').")
+    if status == 429:
+        return ("Limite de uso atingido (429).\n\n"
+                "A conta estourou o limite de requisições por minuto "
+                "ou ficou sem crédito.")
+    if status >= 500:
+        return (f"O provedor {config.provider_info['label']} está com erro "
+                f"({status}). Tente de novo em instantes.")
+    if status:
+        return f"Erro {status} da API: {detalhe[:200]}"
+    return detalhe[:300] or "Não consegui falar com a API."
+
+
+def testar_conexao(config) -> tuple:
+    """Testa a chave de API e devolve (ok, mensagem).
+
+    A mensagem explica exatamente o que está errado, em vez de falhar calado.
+    """
+    if not config.has_ai:
+        return False, ("Nenhuma chave de API informada.\n\n"
+                       "Cole a chave na aba Inteligência e clique em Salvar.")
+    try:
+        import requests
+    except ImportError:
+        return False, "A biblioteca 'requests' não está instalada."
+
+    headers = {
+        "Authorization": f"Bearer {config.api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": config.model,
+        "messages": [{"role": "user", "content": "Responda apenas com a palavra OK."}],
+        "max_tokens": 10,
+    }
+    try:
+        resp = requests.post(config.chat_url, headers=headers, json=payload, timeout=30)
+    except Exception as exc:
+        return False, (f"Não consegui conectar em {config.base_url}.\n\n"
+                       f"Detalhe: {exc}\n\n"
+                       "Verifique a internet, a URL base e o proxy/firewall.")
+    if resp.status_code >= 400:
+        return False, _traduzir_erro(resp.status_code, _extrair_erro(resp), config)
+    try:
+        data = resp.json()
+    except Exception:
+        return False, "A API respondeu, mas não com JSON válido."
+    if not (data.get("choices") or []):
+        return False, "A API respondeu sem nenhum resultado."
+    return True, (f"Conexão OK!\n\nProvedor: {config.provider_info['label']}\n"
+                  f"Modelo: {config.model}")
+
+
 def chat(messages: List[Dict[str, str]], config, temperature: float = 0.2,
          max_tokens: int = 300, json_mode: bool = False) -> Optional[str]:
     """Chama a API de chat (formato compatível com OpenAI)."""

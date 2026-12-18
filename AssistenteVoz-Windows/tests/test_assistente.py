@@ -595,5 +595,81 @@ class TestVarrerIndice(unittest.TestCase):
                 index_mod.PASTAS_PROGRAMAS, index_mod.PASTAS_ARQUIVOS = original
 
 
+class TestChaveDeAPI(unittest.TestCase):
+    """Detecção de provedor e diagnóstico de chave inválida/incompleta."""
+
+    def test_detecta_groq(self):
+        from assistant.config import detectar_provedor
+        self.assertEqual(detectar_provedor("gsk_abc123"), "groq")
+
+    def test_detecta_openai(self):
+        from assistant.config import detectar_provedor
+        self.assertEqual(detectar_provedor("sk-abc123"), "openai")
+        self.assertEqual(detectar_provedor("sk-proj-abc123"), "openai")
+
+    def test_detecta_openrouter_e_gemini(self):
+        from assistant.config import detectar_provedor
+        self.assertEqual(detectar_provedor("sk-or-v1-abc"), "openrouter")
+        self.assertEqual(detectar_provedor("AIzaSyAbc"), "gemini")
+
+    def test_detecta_desconhecido(self):
+        from assistant.config import detectar_provedor
+        self.assertIsNone(detectar_provedor("chavequalquer"))
+        self.assertIsNone(detectar_provedor(""))
+
+    def test_chave_incompleta(self):
+        from assistant.config import chave_parece_incompleta
+        self.assertTrue(chave_parece_incompleta("gsk_" + "a" * 32, "groq"))
+        self.assertFalse(chave_parece_incompleta("gsk_" + "a" * 48, "groq"))
+
+    def test_chave_muito_curta_nao_e_acusada(self):
+        from assistant.config import chave_parece_incompleta
+        self.assertFalse(chave_parece_incompleta("gsk_abc", "groq"))
+
+    def test_diagnostico_explica_chave_incompleta(self):
+        from assistant import llm
+        cfg = Config(path=os.path.join(tempfile.mkdtemp(), "cfg.json"))
+        cfg.set("api_key", "gsk_" + "a" * 32)
+        cfg.set("provider", "groq")
+
+        class _Resp:
+            status_code = 401
+
+            def json(self):
+                return {"error": {"message": "Invalid API Key"}}
+
+            text = "Invalid API Key"
+
+        class _Req:
+            @staticmethod
+            def post(*_a, **_k):
+                return _Resp()
+
+        import assistant.llm as llm_mod
+        original = llm_mod.requests if hasattr(llm_mod, "requests") else None
+        import sys
+        mod_requests = type(sys)("requests")
+        mod_requests.post = _Req.post
+        sys.modules["requests"] = mod_requests
+        try:
+            ok, mensagem = llm_mod.testar_conexao(cfg)
+        finally:
+            if original is not None:
+                sys.modules["requests"] = original
+            else:
+                sys.modules.pop("requests", None)
+        self.assertFalse(ok)
+        self.assertIn("INCOMPLETA", mensagem)
+        self.assertIn("36", mensagem)
+        self.assertIn("52", mensagem)
+
+    def test_diagnostico_sem_chave(self):
+        from assistant import llm
+        cfg = Config(path=os.path.join(tempfile.mkdtemp(), "cfg.json"))
+        ok, mensagem = llm.testar_conexao(cfg)
+        self.assertFalse(ok)
+        self.assertIn("chave", mensagem.lower())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
