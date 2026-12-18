@@ -10,6 +10,7 @@ em português do Brasil:
 import re
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -164,7 +165,7 @@ class Lembrete:
 
     def __init__(self, texto: str, quando: datetime, origem: str = "",
                  canal: str = "", pessoa: str = "", id_: str = ""):
-        self.id = id_ or str(int(time.time() * 1000))
+        self.id = id_ or uuid.uuid4().hex[:12]
         self.texto = texto
         self.quando = quando
         self.origem = origem
