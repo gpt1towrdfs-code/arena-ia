@@ -61,7 +61,7 @@ jobs:
           Copy-Item ..\AudioBridge-Windows\audio_sources.py audiobridge\audio_sources.py -Force
 
       - name: Gerar AssistenteVoz.exe
-        run: pyinstaller --noconsole --onefile --name AssistenteVoz app.py --add-data "audiobridge;audiobridge" --hidden-import pyttsx3 --hidden-import speech_recognition --hidden-import edge_tts --hidden-import pynput.keyboard --hidden-import win32com.client --collect-submodules assistant
+        run: pyinstaller --noconsole --onefile --name AssistenteVoz app.py --add-data "audiobridge;audiobridge" --hidden-import pyttsx3 --hidden-import comtypes.client --hidden-import speech_recognition --hidden-import edge_tts --hidden-import pynput.keyboard --hidden-import win32com.client --collect-submodules assistant
 
       - name: Instalar Inno Setup
         run: choco install innosetup -y --no-progress
