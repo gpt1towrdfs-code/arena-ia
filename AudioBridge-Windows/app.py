@@ -1,23 +1,33 @@
 """AudioBridge para Windows — lado do PC.
 
-Replica a tela do AudioBridge 1.0 (APK): indicador colorido, status,
-contador de dados/taxa e botões Conectar / Desconectar.
+Roda em segundo plano, somente na bandeja do Windows (ao lado do relógio).
+Não tem janela nem botão de fechar: o menu da bandeja controla tudo, e
+"Sair" é a única forma de fechar. Liga sozinho com o Windows e fica
+esperando o celular conectar.
 """
+import ctypes
+import logging
 import os
-import queue
 import sys
-import tkinter as tk
 
+import pystray
+from PIL import Image, ImageDraw
+
+import autostart
 import engine
+from controller import Controller
 from engine import STATE_ERROR, STATE_PLAYING, STATE_STOPPED, STATE_WAITING
 
-# Cores do APK original
-COLOR_GRAY = "#9E9E9E"    # desconectado
-COLOR_AMBER = "#FFA000"   # aguardando
-COLOR_GREEN = "#4CAF50"   # enviando áudio
-COLOR_RED = "#F44336"     # erro
+# Cores do APK original (ícone da bandeja)
+COLORS = {
+    STATE_STOPPED: (158, 158, 158, 255),   # cinza: desconectado
+    STATE_WAITING: (255, 160, 0, 255),     # âmbar: aguardando
+    STATE_PLAYING: (76, 175, 80, 255),     # verde: enviando áudio
+    STATE_ERROR: (244, 67, 54, 255),       # vermelho: erro
+}
 
 APP_TITLE = "AudioBridge"
+_mutex_handle = None  # mantém o mutex vivo enquanto o programa roda
 
 
 def app_dir() -> str:
@@ -26,122 +36,95 @@ def app_dir() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def log_path() -> str:
+    base = os.environ.get("LOCALAPPDATA") or app_dir()
+    folder = os.path.join(base, "AudioBridge")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, "log.txt")
+
+
+def make_icon(color):
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((6, 6, 58, 58), fill=color, outline=(255, 255, 255, 255), width=3)
+    return img
+
+
 def make_loopback_source():
-    from audio_sources import LoopbackSource  # import dentro da thread: erros viram status
+    from audio_sources import LoopbackSource  # import aqui: erro vira status, não crash
     return LoopbackSource()
 
 
-class App(tk.Tk):
+def single_instance() -> bool:
+    """Retorna False se o AudioBridge já estiver rodando."""
+    global _mutex_handle
+    if os.name != "nt":
+        return True
+    kernel32 = ctypes.windll.kernel32
+    _mutex_handle = kernel32.CreateMutexW(None, False, "Local\\AudioBridgeSingleInstance")
+    return kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+
+
+class TrayApp:
     def __init__(self):
-        super().__init__()
-        self.title(APP_TITLE)
-        self.geometry("380x310")
-        self.resizable(False, False)
-        self.configure(bg="#FAFAFA")
+        self.ctrl = Controller(make_loopback_source, engine.find_adb(app_dir()), self._on_change)
+        self.icon = pystray.Icon(
+            APP_TITLE,
+            make_icon(COLORS[STATE_STOPPED]),
+            f"{APP_TITLE}: Desconectado",
+            menu=self._build_menu(),
+        )
 
-        self.engine = None
-        self._closing = False
-        self.shown_state = STATE_STOPPED
-        self._stats = (0, 0.0)
-        self._events = queue.Queue()   # mensagens da thread do motor para a UI
+    def _build_menu(self):
+        return pystray.Menu(
+            pystray.MenuItem(lambda item: self.ctrl.message, None, enabled=False),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Conectar", lambda icon, item: self.ctrl.connect(),
+                             enabled=lambda item: not self.ctrl.is_connected()),
+            pystray.MenuItem("Desconectar", lambda icon, item: self.ctrl.disconnect(),
+                             enabled=lambda item: self.ctrl.is_connected()),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Iniciar com o Windows", self._toggle_autostart,
+                             checked=lambda item: autostart.is_enabled()),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Sair", self._quit),
+        )
 
-        self.canvas = tk.Canvas(self, width=40, height=40, bg="#FAFAFA", highlightthickness=0)
-        self.canvas.pack(pady=(28, 6))
-        self.indicator = self.canvas.create_oval(4, 4, 36, 36, fill=COLOR_GRAY, outline="")
+    def _on_change(self, state, message):
+        self.icon.icon = make_icon(COLORS.get(state, COLORS[STATE_STOPPED]))
+        self.icon.title = f"{APP_TITLE}: {message}"
+        self.icon.update_menu()
 
-        self.status = tk.Label(self, text="Desconectado", font=("Segoe UI", 13, "bold"),
-                               bg="#FAFAFA", fg="#212121", wraplength=350)
-        self.status.pack()
-        self.info = tk.Label(self, text="", font=("Segoe UI", 10), bg="#FAFAFA", fg="#616161")
-        self.info.pack(pady=(6, 18))
+    def _toggle_autostart(self, icon, item):
+        autostart.set_enabled(not autostart.is_enabled())
+        icon.update_menu()
 
-        row = tk.Frame(self, bg="#FAFAFA")
-        row.pack()
-        self.btn_connect = tk.Button(row, text="Conectar", width=12, command=self.connect)
-        self.btn_connect.pack(side="left", padx=8)
-        self.btn_disconnect = tk.Button(row, text="Desconectar", width=12,
-                                        command=self.disconnect, state="disabled")
-        self.btn_disconnect.pack(side="left", padx=8)
+    def _quit(self, icon, item):
+        self.ctrl.shutdown()
+        icon.stop()
 
-        self.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.after(100, self._poll)
-        self.after(2000, self._tick)
+    def _setup(self, icon):
+        icon.visible = True
+        self.ctrl.connect()   # liga sozinho e espera o celular
 
-    # ---- thread do motor -> fila (nunca mexe no Tk direto) ----
-    def _on_state(self, state, message):
-        self._events.put(("state", state, message))
+    def run(self):
+        if autostart.is_enabled():
+            autostart.set_enabled(True)   # atualiza o caminho do .exe se ele mudou
+        self.icon.run(self._setup)
 
-    def _on_stats(self, sent, kbps):
-        self._events.put(("stats", sent, kbps))
 
-    # ---- thread da UI ----
-    def _poll(self):
-        if self._closing:
-            return
-        try:
-            while True:
-                ev = self._events.get_nowait()
-                if ev[0] == "state":
-                    self._apply_state(ev[1], ev[2])
-                else:
-                    self._stats = (ev[1], ev[2])
-        except queue.Empty:
-            pass
-        self.after(100, self._poll)
-
-    def _apply_state(self, state, message):
-        self.shown_state = state
-        self.status.config(text=message)
-        if state == STATE_WAITING:
-            self._set_color(COLOR_AMBER)
-            self._set_buttons(connected=True)
-        elif state == STATE_PLAYING:
-            self._set_color(COLOR_GREEN)
-            self._set_buttons(connected=True)
-        elif state == STATE_ERROR:
-            self._set_color(COLOR_RED)
-            self._set_buttons(connected=False)  # permite tentar de novo
-        else:
-            self._set_color(COLOR_GRAY)
-            self.info.config(text="")
-            self._set_buttons(connected=False)
-
-    def _set_color(self, color):
-        self.canvas.itemconfig(self.indicator, fill=color)
-
-    def _set_buttons(self, connected):
-        self.btn_connect.config(state="disabled" if connected else "normal")
-        self.btn_disconnect.config(state="normal" if connected else "disabled")
-
-    def _tick(self):
-        """A cada 2 s atualiza o contador, como o ticker do APK."""
-        if self._closing:
-            return
-        if self.engine is not None and self.engine.is_alive():
-            sent, kbps = self._stats
-            self.info.config(text=f"Enviado: {sent // 1024} KB  |  {kbps:.0f} kbps")
-        self.after(2000, self._tick)
-
-    # ---- ações ----
-    def connect(self):
-        if self.engine is not None and self.engine.is_alive():
-            return
-        self._stats = (0, 0.0)
-        self._apply_state(STATE_WAITING, "Iniciando...")   # resposta imediata ao clique
-        self.engine = engine.Engine(make_loopback_source, engine.find_adb(app_dir()),
-                                    self._on_state, self._on_stats)
-        self.engine.start()
-
-    def disconnect(self):
-        if self.engine is not None:
-            self.engine.stop()
-            self._apply_state(STATE_STOPPED, "Desconectando...")
-
-    def on_close(self):
-        self._closing = True
-        self.disconnect()
-        self.after(300, self.destroy)
+def main():
+    logging.basicConfig(filename=log_path(), level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    if not single_instance():
+        logging.info("Já está em execução; saindo.")
+        return
+    try:
+        TrayApp().run()
+    except Exception:
+        logging.exception("Erro fatal")
+        raise
 
 
 if __name__ == "__main__":
-    App().mainloop()
+    main()

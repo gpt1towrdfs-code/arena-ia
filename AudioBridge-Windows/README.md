@@ -1,29 +1,27 @@
 # AudioBridge para Windows (lado do PC)
 
-Versão Windows do AudioBridge 1.0. O APK do celular recebe o áudio; este programa
-captura o som do Windows e envia para o celular.
+Programa que roda em segundo plano, na bandeja do Windows (ao lado do relógio).
+Não tem janela nem botão de fechar: tudo é controlado pelo menu da bandeja.
+
+## Comportamento
+- Inicia sozinho quando o Windows liga e fica esperando o celular.
+- Ícone da bandeja: cinza = desconectado, âmbar = aguardando, verde = enviando áudio, vermelho = erro.
+- Menu da bandeja: status, Conectar, Desconectar, Iniciar com o Windows, Sair.
+- **Sair** é a única forma de fechar o programa (a instalação e a desinstalação também o encerram).
+- Se der erro (ex.: áudio ainda não disponível ao ligar), tenta de novo sozinho a cada 5 segundos.
 
 ## Como funciona
-1. Conecte o celular por USB com **Depuração USB** ativada.
-2. Abra o AudioBridge no celular e toque em **Conectar** (o app do celular escuta na porta 47123).
-3. No Windows, abra o AudioBridge e clique em **Conectar**.
-   - O programa roda `adb forward tcp:47123 tcp:47123` e envia o áudio do sistema.
-4. Indicador: cinza = desconectado, âmbar = aguardando, verde = enviando áudio, vermelho = erro.
+1. Conecte o celular por USB com **Depuração USB** ativada e abra o AudioBridge 1.1 no celular.
+2. O PC conecta sozinho (ou use Conectar no menu da bandeja). O programa roda `adb forward tcp:47123 tcp:47123` e envia o áudio do sistema.
 
-## Protocolo (extraído do APK)
+## Protocolo (extraído do APK 1.0)
 - Cabeçalho de 12 bytes: `ABRG` + 4 bytes reservados + taxa de amostragem (uint32 little-endian).
 - Depois: PCM 16 bits, estéreo, little-endian, na mesma taxa do cabeçalho.
 
-## Testes (sem celular)
+## Testes (sem Windows nem celular)
     pip install numpy
     python test_protocol.py
+    python test_controller.py
 
-## Gerar o instalador (Setup.exe)
-Opção A (automática): envie este projeto para o GitHub. O workflow
-`.github/workflows/build-windows.yml` gera o `AudioBridge-Setup-1.0.exe` na aba Actions.
-
-Opção B (manual, no Windows):
-    pip install -r requirements.txt
-    pyinstaller --noconsole --onefile --name AudioBridge app.py
-    # coloque platform-tools em .\adb (opcional, mas recomendado)
-    # compile AudioBridge.iss com o Inno Setup 6 (gera installer\AudioBridge-Setup-1.0.exe)
+## Gerar o instalador
+O workflow `.github/workflows/audiobridge-windows.yml` gera o `AudioBridge-Setup-1.0.exe` e o `AudioBridge.exe` avulso, publicados no release.

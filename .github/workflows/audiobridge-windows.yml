@@ -38,8 +38,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path adb | Out-Null
           Copy-Item pt/platform-tools/* adb -Recurse -Force
 
-      - name: Gerar AudioBridge.exe
-        run: pyinstaller --noconsole --onefile --name AudioBridge app.py
+      - name: Gerar AudioBridge.exe (sem janela, na bandeja)
+        run: pyinstaller --noconsole --onefile --name AudioBridge --hidden-import pystray._win32 app.py
 
       - name: Instalar Inno Setup
         run: choco install innosetup -y --no-progress
@@ -47,22 +47,26 @@ jobs:
       - name: Gerar Setup.exe
         run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" AudioBridge.iss'
 
-      - name: Enviar artefato
+      - name: Enviar artefatos
         uses: actions/upload-artifact@v4
         with:
-          name: AudioBridge-Setup
-          path: AudioBridge-Windows/installer/*.exe
+          name: AudioBridge-Windows
+          path: |
+            AudioBridge-Windows/installer/*.exe
+            AudioBridge-Windows/dist/AudioBridge.exe
 
-      - name: Publicar release com link de download
+      - name: Publicar release com links de download
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "audiobridge-windows-v1.0"
-          $file = Get-ChildItem installer -Filter *.exe | Select-Object -First 1
-          gh release view $tag --repo "${{ github.repository }}" *> $null
+          $repo = "${{ github.repository }}"
+          $setup = (Get-ChildItem installer -Filter *.exe | Select-Object -First 1).FullName
+          $exe = (Resolve-Path dist\AudioBridge.exe).Path
+          gh release view $tag --repo $repo *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $file.FullName --clobber --repo "${{ github.repository }}"
+            gh release upload $tag $setup $exe --clobber --repo $repo
           } else {
-            gh release create $tag $file.FullName --repo "${{ github.repository }}" --title "AudioBridge Windows 1.0" --notes "Instalador do AudioBridge para Windows (lado do PC). Baixe o Setup e execute."
+            gh release create $tag $setup $exe --repo $repo --title "AudioBridge Windows 1.0" --notes "Setup.exe: instalador (inicia com o Windows, fica na bandeja). AudioBridge.exe: programa avulso, sem instalação."
           }
