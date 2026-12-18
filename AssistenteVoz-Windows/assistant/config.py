@@ -88,8 +88,20 @@ DEFAULTS: Dict[str, Any] = {
     "silence_timeout": 1.4,    # segundos de silêncio para encerrar o comando
     "max_command_seconds": 12,
     "show_overlay": True,
+    "overlay_mode": "ao_ativar",   # sempre | ao_ativar (só quando você chama o Jarvis)
+    "overlay_hide_seconds": 8,     # quanto tempo o pop-up fica na tela depois de responder
     "allow_system_commands": False,   # executa comandos do sistema pela voz
     "audiobridge_to_phone": False,     # manda a voz do assistente para o celular
+    # --- Contas / contatos ---
+    "accounts": [],               # contas do próprio usuário (gmail, whatsapp...)
+    "contacts": {},               # contatos: nome -> {servico, identificador}
+    # --- Monitor de mensagens ---
+    "monitor_inbox": True,        # lê %APPDATA%\AssistenteVoz\inbox\*.json
+    "monitor_webhook": True,      # aceita POST em http://127.0.0.1:8765/notificar
+    "monitor_interval": 30,       # segundos entre as checagens
+    "avisar_mensagens": True,     # falar em voz alta quando chega recado
+    # --- Lembretes ---
+    "reminders": [],
     # --- Atalhos (nome -> alvo) ---
     "apps": {
         "arena": "arena",
@@ -103,6 +115,8 @@ DEFAULTS: Dict[str, Any] = {
         "explorer": "explorer",
         "terminal": "terminal",
     },
+    # Atalhos de voz com ação: nome -> {tipo, alvo}
+    "atalhos": {},
 }
 
 
@@ -267,3 +281,27 @@ class Config:
     def app_target(self, nome: str) -> str:
         apps = self.get("apps") or {}
         return str(apps.get(str(nome).strip().lower(), "") or "")
+
+    # ------------------------------------------------------------ atalhos
+    def atalhos(self) -> Dict[str, Any]:
+        atalhos = self.get("atalhos") or {}
+        return {str(k): v for k, v in atalhos.items() if isinstance(v, dict)}
+
+    def set_atalho(self, nome: str, tipo: str, alvo: str) -> None:
+        """Cadastra um atalho de voz: nome falado -> ação."""
+        with self._lock:
+            atalhos = dict(self._data.get("atalhos") or {})
+            atalhos[str(nome).strip().lower()] = {
+                "tipo": (tipo or "abrir_app").strip(),
+                "alvo": (alvo or "").strip(),
+            }
+            self._data["atalhos"] = atalhos
+
+    def remover_atalho(self, nome: str) -> None:
+        with self._lock:
+            atalhos = dict(self._data.get("atalhos") or {})
+            atalhos.pop(str(nome).strip().lower(), None)
+            self._data["atalhos"] = atalhos
+
+    def atalho(self, nome: str) -> Optional[Dict[str, str]]:
+        return self.atalhos().get(str(nome).strip().lower())

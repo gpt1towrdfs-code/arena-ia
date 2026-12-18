@@ -8,6 +8,15 @@ Fluxo completo:
         -> execução da ferramenta
         -> fala da confirmação com a voz do Jarvis
 
+Além disso:
+
+    * **Recados**: quando chega mensagem (Gmail, WhatsApp, Instagram, TikTok,
+      YouTube ou qualquer ponte local), o Jarvis avisa quem escreveu, em que
+      rede foi, e pergunta: "deseja responder agora ou deixar um lembrete?".
+    * **Lembretes**: o Jarvis guarda ("daqui 2 horas") e avisa na hora.
+    * **Pop-up**: só aparece quando você chama o Jarvis (hotkey, palavra de
+      ativação, recado ou lembrete) — some sozinho depois da resposta.
+
 A thread do assistente nunca mexe na interface: tudo é publicado numa fila
 (`eventos`) que a thread da UI lê periodicamente.
 """
@@ -15,24 +24,45 @@ import queue
 import re
 import threading
 import time
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 
 from . import llm, rules
+from .accounts import RegistroContas
 from .config import Config
 from .mic import FRAME_MS, SAMPLE_RATE, Microfone, VoiceActivity
+from .notify import MonitorMensagens, Notificacao
+from .reminders import LojaLembretes, descrever_quando, parse_quando
 from .stt import Transcriber
 from .tools import ToolRegistry, ToolResult
 from .tts import Speaker
-from .utils import normalize, strip_accents
+from .utils import normalize
 
 # Janela mínima de áudio para tentar detectar a palavra de ativação (segundos)
 JANELA_MIN_SEG = 1.6
-# Tempo máximo de áudio acumulado antes de transcrever (evita perder o comando)
+# Tempo máximo de áudio acumulado antes de transcrever
 JANELA_MAX_SEG = 4.5
 # Silêncio que encerra o comando em andamento
 SILENCIO_COMANDO = 1.2
+# Tempo que o Jarvis espera uma resposta antes de desistir de uma pergunta
+TIMEOUT_PENDENCIA = 45
+
+
+class Pendencia:
+    """Uma pergunta do Jarvis aguardando a resposta do usuário."""
+
+    def __init__(self, tipo: str, dados: Dict[str, Any], pergunta: str,
+                 expire_em: float = TIMEOUT_PENDENCIA):
+        self.tipo = tipo
+        self.dados = dados
+        self.pergunta = pergunta
+        self.criado = time.monotonic()
+        self.expira_em = expire_em
+
+    def expirou(self) -> bool:
+        return (time.monotonic() - self.criado) > self.expira_em
 
 
 class Assistente:
@@ -45,16 +75,27 @@ class Assistente:
 
         self.transcritor = Transcriber(config)
         self.falante = Speaker(config)
-        self.ferramentas = ToolRegistry(config, speaker=self.falante, logger=self.log)
+        self.contas = RegistroContas(config)
+        self.lembretes = LojaLembretes(config)
+        self.contexto: Dict[str, Any] = {}
+        self.ferramentas = ToolRegistry(config, speaker=self.falante, logger=self.log,
+                                       contas=self.contas, lembretes=self.lembretes,
+                                       contexto=self.contexto)
         self.mic = Microfone()
         self.vad = VoiceActivity()
+        self.monitores = MonitorMensagens(config, self.contas, self._ao_receber_mensagem,
+                                          logger=self.log)
 
         self._thread: Optional[threading.Thread] = None
+        self._thread_lembretes: Optional[threading.Thread] = None
         self._parar = threading.Event()
         self._ouvindo = threading.Event()
         self._estado = "idle"
         self._ultimo_texto = ""
         self._audiobridge = None
+        self._pendencia: Optional[Pendencia] = None
+        self._lock = threading.RLock()
+        self._overlay_timer: Optional[threading.Timer] = None
 
     # ------------------------------------------------------------- eventos
     def _emitir(self, tipo: str, **payload) -> None:
@@ -83,6 +124,25 @@ class Assistente:
     def rodando(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
+    # -------------------------------------------------------------- pop-up
+    def _mostrar_overlay(self) -> None:
+        """Chama a atenção: o pop-up do topo da tela aparece."""
+        if not self.config.get("show_overlay", True):
+            return
+        if str(self.config.get("overlay_mode") or "ao_ativar") == "sempre":
+            return
+        with self._lock:
+            if self._overlay_timer is not None:
+                self._overlay_timer.cancel()
+            segundos = float(self.config.get("overlay_hide_seconds", 8) or 8)
+            self._overlay_timer = threading.Timer(segundos, self._esconder_overlay)
+            self._overlay_timer.daemon = True
+            self._overlay_timer.start()
+        self._emitir("overlay", visivel=True)
+
+    def _esconder_overlay(self) -> None:
+        self._emitir("overlay", visivel=False)
+
     # ------------------------------------------------------------ controle
     def iniciar(self) -> bool:
         """Liga o microfone e começa a escuta contínua."""
@@ -95,6 +155,10 @@ class Assistente:
         self._parar.clear()
         self._thread = threading.Thread(target=self._loop, name="AssistenteVoz-Loop", daemon=True)
         self._thread.start()
+        self._thread_lembretes = threading.Thread(target=self._loop_lembretes,
+                                                  name="AssistenteVoz-Lembretes", daemon=True)
+        self._thread_lembretes.start()
+        self.monitores.iniciar()
         self._set_estado("ouvindo", "Jarvis pronto")
         self._emitir("log", texto=f"Escuta contínua ligada (STT: {self.transcritor.active_name}).")
         self._iniciar_audiobridge()
@@ -108,15 +172,16 @@ class Assistente:
             thread.join(timeout=3)
         self._thread = None
         self.mic.fechar()
-        self._pararar_audiobridge()
+        self.monitores.parar()
+        self._parar_audiobridge()
         self._set_estado("idle", "Assistente parado")
 
     def ouvir_agora(self) -> bool:
         """Modo push-to-talk (hotkey global): grava e executa na hora."""
+        self._mostrar_overlay()
         if self._thread is not None and self._thread.is_alive():
             self._ouvindo.set()
             return True
-        # Sem loop contínuo: grava em uma thread solta.
         threading.Thread(target=self._fluxo_pushtotalk, name="AssistenteVoz-PTT",
                          daemon=True).start()
         return True
@@ -150,7 +215,6 @@ class Assistente:
 
         while not self._parar.is_set():
             if self._ouvindo.is_set():
-                # Hotkey: grava o comando e processa.
                 self._ouvindo.clear()
                 self._fluxo_pushtotalk()
                 buffer = []
@@ -167,7 +231,7 @@ class Assistente:
                 continue
 
             if not self.vad.is_speech(bloco):
-                # Silêncio: se estávamos ouvindo um comando, finaliza.
+                # Silêncio: finaliza o comando pendente ou a janela de escuta.
                 if acordado and buffer:
                     duracao = len(buffer) * FRAME_MS / 1000.0
                     if duracao > 0.35:
@@ -177,14 +241,14 @@ class Assistente:
                     else:
                         buffer = []
                 elif buffer and (time.monotonic() - inicio_janela) > 1.0:
-                    # Fim de uma janela de fala sem palavra de ativação.
                     texto = self._transcrever(buffer)
                     buffer = []
                     if texto:
                         self._emitir("texto", texto=texto)
                         if self._contem_palavra_ativacao(texto):
                             self._set_estado("processando", "Jarvis ouvindo...")
-                            self._executar_comando(self._remover_palavra_ativacao(texto))
+                            self._mostrar_overlay()
+                            self._processar_texto(self._remover_palavra_ativacao(texto))
                             continue
                 else:
                     buffer = []
@@ -202,15 +266,15 @@ class Assistente:
                 ultima_transcricao = time.monotonic()
                 texto = self._transcrever(buffer)
                 if not texto:
-                    # buffer muito antigo sem texto: mantém só o final
                     buffer = buffer[-max(1, int(0.6 * 1000 / FRAME_MS)):]
                     continue
                 self._emitir("texto", texto=texto)
                 if self._contem_palavra_ativacao(texto):
+                    self._mostrar_overlay()
                     resto = self._remover_palavra_ativacao(texto)
                     if resto:
                         self._set_estado("processando", "Jarvis entendendo...")
-                        self._executar_comando(resto)
+                        self._processar_texto(resto)
                         buffer = []
                         continue
                     acordado = True
@@ -238,7 +302,7 @@ class Assistente:
             self._set_estado("ouvindo", "Não consegui entender.")
             return
         self._emitir("texto", texto=texto)
-        self._executar_comando(texto)
+        self._processar_texto(texto)
 
     # --------------------------------------------------------------- texto
     def _transcrever(self, blocos: List[np.ndarray]) -> str:
@@ -265,6 +329,22 @@ class Assistente:
         return re.sub(r"\s+", " ", limpo).strip(" ,.!?-")
 
     # ------------------------------------------------------------ execução
+    def _processar_texto(self, texto: str) -> None:
+        """Roteia o texto: pendência em aberto ou comando novo."""
+        texto = (texto or "").strip()
+        if not texto:
+            return
+        with self._lock:
+            pendencia = self._pendencia
+        if pendencia is not None:
+            if pendencia.expirou():
+                with self._lock:
+                    self._pendencia = None
+                self._falar("Desculpe senhor, o tempo da pergunta passou.", anunciar=False)
+            elif self._responder_pendencia(pendencia, texto):
+                return
+        self._executar_comando(texto)
+
     def _executar_comando(self, texto: str) -> None:
         texto = (texto or "").strip()
         if not texto:
@@ -315,3 +395,108 @@ class Assistente:
             self._set_estado("ouvindo", "Jarvis pronto")
 
         self.falante.speak_async(texto, on_start=_inicio, on_end=_fim)
+
+    # ------------------------------------------------- recados e pendências
+    def _ao_receber_mensagem(self, notificacao: Notificacao) -> None:
+        """Chegou mensagem: avisa e pergunta o que fazer."""
+        self.contexto["notificacao"] = notificacao
+        self._emitir("notificacao", dados=notificacao.para_dict())
+        self._mostrar_overlay()
+        pergunta = (f"Você recebeu uma mensagem no {notificacao.rotulo_servico} "
+                    f"de {notificacao.remetente}. "
+                    f"Deseja responder agora ou deixar um lembrete?")
+        with self._lock:
+            self._pendencia = Pendencia("notificacao", {"notificacao": notificacao}, pergunta)
+        self._set_estado("processando", "Jarvis tem um recado")
+        if self.config.get("avisar_mensagens", True):
+            self._falar(pergunta)
+
+    def _responder_pendencia(self, pendencia: Pendencia, texto: str) -> bool:
+        """Trata a resposta do usuário a uma pergunta do Jarvis."""
+        alvo = normalize(texto)
+        resposta = re.sub(r"^(?:sim|nao|claro|ok|beleza|jarvis|,|\s)+", "", alvo).strip()
+
+        if pendencia.tipo == "notificacao":
+            notificacao = pendencia.dados.get("notificacao")
+            if any(palavra in resposta for palavra in ("responder", "resposta", "responde")):
+                with self._lock:
+                    self._pendencia = Pendencia(
+                        "mensagem", {"notificacao": notificacao},
+                        f"O que devo escrever para {notificacao.remetente}?")
+                self._falar(f"O que devo escrever para {notificacao.remetente}?")
+                return True
+            if any(palavra in resposta for palavra in ("lembrete", "lembrar", "depois", "mais tarde")):
+                with self._lock:
+                    self._pendencia = Pendencia(
+                        "horario", {"notificacao": notificacao},
+                        "Para quando devo lembrar?")
+                self._falar("Para quando devo lembrar, senhor?")
+                return True
+            if any(palavra in resposta for palavra in ("ler", "leia", "ouvir", "o que", "qual a mensagem")):
+                if notificacao is not None and notificacao.texto:
+                    self._falar(f"A mensagem diz: {notificacao.texto}", anunciar=False)
+                else:
+                    self._falar("Não tem texto na mensagem, senhor.", anunciar=False)
+                with self._lock:
+                    self._pendencia = None
+                return True
+            if any(palavra in resposta for palavra in ("ignorar", "deixa", "deixar pra depois",
+                                                       "nada", "ignora")):
+                with self._lock:
+                    self._pendencia = None
+                self._falar("Entendido, senhor. Deixo quieto.", anunciar=False)
+                return True
+            return False
+
+        if pendencia.tipo == "mensagem":
+            notificacao = pendencia.dados.get("notificacao")
+            if notificacao is not None:
+                self.contexto["notificacao"] = notificacao
+                resultado = self.ferramentas.executar("responder_mensagem", {"texto": texto})
+                with self._lock:
+                    self._pendencia = None
+                fala = (resultado.fala if resultado.ok
+                        else f"Desculpe senhor, {resultado.mensagem}")
+                self._emitir("resultado", ok=resultado.ok, texto=resultado.mensagem)
+                self._falar(fala, anunciar=False)
+                return True
+            return False
+
+        if pendencia.tipo == "horario":
+            momento = parse_quando(texto)
+            if momento is None:
+                self._falar("Não entendi o horário, senhor. Tente 'daqui 20 minutos'.",
+                            anunciar=False)
+                return True
+            notificacao = pendencia.dados.get("notificacao")
+            descricao = "mandar mensagem"
+            if notificacao is not None:
+                descricao = f"mandar mensagem para {notificacao.remetente}"
+            lembrete = self.lembretes.criar(descricao, momento,
+                                             origem=notificacao.resumo() if notificacao else "",
+                                             canal=notificacao.servico if notificacao else "",
+                                             pessoa=notificacao.remetente if notificacao else "")
+            with self._lock:
+                self._pendencia = None
+            self._emitir("lembrete", dados=lembrete.para_dict())
+            self._falar(f"Sim senhor, deixei um lembrete {descrever_quando(momento)}: {descricao}.",
+                        anunciar=False)
+            return True
+
+        return False
+
+    # --------------------------------------------------------- lembretes
+    def _loop_lembretes(self) -> None:
+        """Fica de olho nos lembretes e avisa quando chega a hora."""
+        while not self._parar.is_set():
+            try:
+                for lembrete in self.lembretes.limpar_vencidos():
+                    self._emitir("lembrete", dados=lembrete.para_dict())
+                    self._mostrar_overlay()
+                    self._falar(f"Senhor, é hora de {lembrete.texto}.", anunciar=False)
+                    if lembrete.canal and lembrete.pessoa:
+                        self.contexto["notificacao"] = Notificacao(
+                            lembrete.canal, lembrete.pessoa, texto=lembrete.texto)
+            except Exception as exc:
+                self._emitir("log", texto=f"Erro nos lembretes: {exc}")
+            self._parar.wait(15)

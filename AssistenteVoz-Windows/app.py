@@ -14,10 +14,12 @@ import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
+from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from assistant import __version__  # noqa: E402
+from assistant.accounts import info_servico, servicos_disponiveis  # noqa: E402
 from assistant.config import EDGE_VOICES, PROVIDERS, Config  # noqa: E402
 from assistant.core import Assistente  # noqa: E402
 from assistant.hotkey import HotkeyGlobal  # noqa: E402
@@ -60,6 +62,14 @@ class App(tk.Tk):
         self.after(100, self._poll)
         self.after(500, self._iniciar)
 
+    # ------------------------------------------------------------- acessos
+    @property
+    def contas(self):
+        return self.assistente.contas
+
+    @property
+    def lembretes(self):
+        return self.assistente.lembretes
     # ------------------------------------------------------------ estilo
     def _montar_estilo(self) -> None:
         estilo = ttk.Style(self)
@@ -92,6 +102,8 @@ class App(tk.Tk):
         self._tab_inteligencia()
         self._tab_ferramentas()
         self._tab_atalhos()
+        self._tab_contas()
+        self._tab_notificacoes()
         self._tab_registros()
 
     # -- Painel ---------------------------------------------------------
@@ -150,17 +162,26 @@ class App(tk.Tk):
                                             variable=self.var_overlay,
                                             command=self._alternar_overlay)
         self.chk_overlay.grid(row=0, column=0, sticky="w", padx=10, pady=4)
+        ttk.Label(opcoes, text="Pop-up:").grid(row=1, column=0, sticky="w", padx=10, pady=4)
+        self.cmb_overlay = ttk.Combobox(opcoes, state="readonly", width=22,
+                                        values=["ao_ativar", "sempre"])
+        self.cmb_overlay.current(0)
+        self.cmb_overlay.grid(row=1, column=1, sticky="w", padx=6)
+        self.lbl_overlay_dica = ttk.Label(
+            opcoes, text="Só aparece quando você chama o Jarvis (ou chega recado).",
+            anchor="w")
+        self.lbl_overlay_dica.grid(row=1, column=2, sticky="w", padx=6)
         self.var_audiobridge = tk.BooleanVar(value=False)
         self.chk_audiobridge = ttk.Checkbutton(
             opcoes, text="Mandar a voz para o celular (AudioBridge)",
             variable=self.var_audiobridge, command=self._salvar_config)
-        self.chk_audiobridge.grid(row=1, column=0, sticky="w", padx=10, pady=4)
+        self.chk_audiobridge.grid(row=2, column=0, sticky="w", padx=10, pady=4)
         self.lbl_dica = ttk.Label(
             opcoes,
             text='Diga "Jarvis, abrir arena" — o Jarvis responde "Sim senhor, '
                  'estou abrindo o aplicativo Arena."',
             anchor="w")
-        self.lbl_dica.grid(row=2, column=0, sticky="w", padx=10, pady=(6, 8))
+        self.lbl_dica.grid(row=3, column=0, sticky="w", padx=10, pady=(6, 8))
 
     # -- Inteligência ---------------------------------------------------
     def _tab_inteligencia(self) -> None:
@@ -293,6 +314,313 @@ class App(tk.Tk):
         ttk.Button(formulario, text="Adicionar", command=self._adicionar_atalho).pack(side="left", padx=6)
         ttk.Button(formulario, text="Remover", command=self._remover_atalho).pack(side="left")
 
+    # -- Contas ----------------------------------------------------------
+    def _tab_contas(self) -> None:
+        """Cadastro das contas do usuário e dos contatos."""
+        aba = ttk.Frame(self.notebook)
+        self.notebook.add(aba, text="Contas")
+
+        ttk.Label(aba, text="Suas contas — o Jarvis avisa quando chega recado nelas",
+                  anchor="w").pack(fill="x", padx=18, pady=(18, 4))
+
+        colunas = ("servico", "identificador", "monitor")
+        self.tree_contas = ttk.Treeview(aba, columns=colunas, show="headings", height=6)
+        for col, titulo, largura in (("servico", "Serviço", 150),
+                                     ("identificador", "Conta / identificador", 330),
+                                     ("monitor", "Monitorando", 110)):
+            self.tree_contas.heading(col, text=titulo)
+            self.tree_contas.column(col, width=largura, anchor="w")
+        self.tree_contas.pack(fill="x", padx=18, pady=4)
+
+        formulario = ttk.LabelFrame(aba, text="Adicionar / atualizar conta")
+        formulario.pack(fill="x", padx=18, pady=8)
+        ttk.Label(formulario, text="Serviço:").grid(row=0, column=0, sticky="w", padx=10, pady=5)
+        servicos = [s["label"] for s in servicos_disponiveis()]
+        self.cmb_servico = ttk.Combobox(formulario, state="readonly", width=18, values=servicos)
+        self.cmb_servico.current(0)
+        self.cmb_servico.grid(row=0, column=1, sticky="w", padx=6)
+        self.cmb_servico.bind("<<ComboboxSelected>>", lambda _e: self._servico_mudou())
+
+        ttk.Label(formulario, text="Identificador:").grid(row=1, column=0, sticky="w", padx=10, pady=5)
+        self.ent_ident = ttk.Entry(formulario, width=38)
+        self.ent_ident.grid(row=1, column=1, sticky="w", padx=6)
+        self.lbl_ident_dica = ttk.Label(formulario, text="", anchor="w")
+        self.lbl_ident_dica.grid(row=2, column=1, sticky="w", padx=6)
+
+        ttk.Label(formulario, text="Senha (só o Gmail usa):").grid(row=3, column=0, sticky="w",
+                                                                   padx=10, pady=5)
+        self.ent_senha = ttk.Entry(formulario, width=38, show="•")
+        self.ent_senha.grid(row=3, column=1, sticky="w", padx=6)
+
+        self.var_monitor = tk.BooleanVar(value=True)
+        ttk.Checkbutton(formulario, text="Avisar quando chegar mensagem nesta conta",
+                        variable=self.var_monitor).grid(row=4, column=0, columnspan=2,
+                                                        sticky="w", padx=10, pady=(2, 8))
+        acoes = ttk.Frame(formulario)
+        acoes.grid(row=5, column=0, columnspan=3, sticky="w", padx=10, pady=(0, 10))
+        ttk.Button(acoes, text="💾  Salvar conta", command=self._salvar_conta).pack(side="left", padx=(0, 8))
+        ttk.Button(acoes, text="🗑  Remover conta", command=self._remover_conta).pack(side="left", padx=(0, 8))
+        ttk.Button(acoes, text="🔌  Testar conexão",
+                   command=self._testar_conta).pack(side="left")
+
+        ttk.Label(aba, text="Contatos — 'manda mensagem pra minha mãe'",
+                  anchor="w").pack(fill="x", padx=18, pady=(10, 4))
+        colunas_c = ("nome", "servico", "identificador")
+        self.tree_contatos = ttk.Treeview(aba, columns=colunas_c, show="headings", height=6)
+        for col, titulo, largura in (("nome", "Nome falado", 170),
+                                     ("servico", "Serviço", 130),
+                                     ("identificador", "Telefone / e-mail / @", 290)):
+            self.tree_contatos.heading(col, text=titulo)
+            self.tree_contatos.column(col, width=largura, anchor="w")
+        self.tree_contatos.pack(fill="x", padx=18, pady=4)
+
+        formulario_c = ttk.Frame(aba)
+        formulario_c.pack(fill="x", padx=18, pady=(4, 8))
+        ttk.Label(formulario_c, text="Nome:").pack(side="left")
+        self.ent_contato_nome = ttk.Entry(formulario_c, width=18)
+        self.ent_contato_nome.pack(side="left", padx=6)
+        ttk.Label(formulario_c, text="Serviço:").pack(side="left", padx=(10, 0))
+        self.cmb_contato_servico = ttk.Combobox(formulario_c, state="readonly", width=14, values=servicos)
+        self.cmb_contato_servico.current(0)
+        self.cmb_contato_servico.pack(side="left", padx=6)
+        ttk.Label(formulario_c, text="Identificador:").pack(side="left", padx=(10, 0))
+        self.ent_contato_id = ttk.Entry(formulario_c, width=22)
+        self.ent_contato_id.pack(side="left", padx=6)
+        ttk.Button(formulario_c, text="Adicionar", command=self._adicionar_contato).pack(side="left", padx=6)
+        ttk.Button(formulario_c, text="Remover", command=self._remover_contato).pack(side="left")
+
+        ttk.Label(aba, text="Ponte local: solte um arquivo .json em "
+                            "%APPDATA%\\AssistenteVoz\\inbox ou envie um POST para "
+                            "http://127.0.0.1:8765/notificar "
+                            '{"servico":"whatsapp","remetente":"Maria","texto":"oi"}',
+                  anchor="w", wraplength=880).pack(fill="x", padx=18, pady=(6, 14))
+
+    def _servico_mudou(self) -> None:
+        indice = self.cmb_servico.current()
+        lista = servicos_disponiveis()
+        if 0 <= indice < len(lista):
+            self.lbl_ident_dica.config(text=f"Ex.: {lista[indice]['identificador']}")
+
+    def _salvar_conta(self) -> None:
+        lista = servicos_disponiveis()
+        indice = self.cmb_servico.current()
+        if not (0 <= indice < len(lista)):
+            return
+        servico = lista[indice]["id"]
+        identificador = self.ent_ident.get().strip()
+        if not identificador:
+            messagebox.showinfo("Contas", "Informe o identificador da conta.")
+            return
+        conta = self.contas.cadastrar_conta(servico, identificador,
+                                            nome=lista[indice]["label"])
+        conta["senha"] = self.ent_senha.get().strip()
+        conta["monitor"] = bool(self.var_monitor.get())
+        self.contas.cadastrar_conta(servico, identificador, nome=lista[indice]["label"],
+                                    extra=dict(conta.get("extra") or {}))
+        # refaz a conta preservando os campos que a interface controla
+        contas = [c for c in self.contas.contas()
+                  if str(c.get("servico", "")).lower() != servico]
+        conta["servico"] = servico
+        contas.append(conta)
+        self.config.set("accounts", contas)
+        self.config.save()
+        self._preencher_contas()
+        self._log(f"Conta {lista[indice]['label']} salva.")
+
+    def _remover_conta(self) -> None:
+        selecao = self.tree_contas.selection()
+        if not selecao:
+            return
+        servico = self.tree_contas.item(selecao[0], "values")[0]
+        self.contas.remover_conta(str(servico))
+        self._preencher_contas()
+
+    def _testar_conta(self) -> None:
+        conta = self.contas.conta(self._servico_atual())
+        if not conta:
+            messagebox.showinfo("Contas", "Salve a conta antes de testar.")
+            return
+        if conta.get("servico") == "gmail":
+            if not conta.get("senha"):
+                messagebox.showwarning("Gmail", "Informe a senha de app do Gmail.")
+                return
+
+            def _tarefa():
+                from assistant.notify import MonitorGmail
+                monitor = MonitorGmail(self.config, conta)
+                try:
+                    import imaplib
+                    caixa = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+                    caixa.login(conta.get("identificador"), conta.get("senha"))
+                    caixa.logout()
+                    ok, msg = True, "Conexão com o Gmail OK!"
+                except Exception as exc:
+                    ok, msg = False, f"Falha: {exc}"
+                self.after(0, lambda: messagebox.showinfo("Teste de conexão", msg))
+
+            threading.Thread(target=_tarefa, daemon=True).start()
+        else:
+            messagebox.showinfo("Teste de conexão",
+                                f"Conta {info_servico(conta.get('servico'))['label']} salva.")
+
+    def _servico_atual(self) -> str:
+        indice = self.cmb_servico.current()
+        lista = servicos_disponiveis()
+        return lista[indice]["id"] if 0 <= indice < len(lista) else ""
+
+    def _adicionar_contato(self) -> None:
+        nome = self.ent_contato_nome.get().strip()
+        identificador = self.ent_contato_id.get().strip()
+        if not nome or not identificador:
+            messagebox.showinfo("Contatos", "Preencha o nome e o identificador.")
+            return
+        lista = servicos_disponiveis()
+        indice = self.cmb_contato_servico.current()
+        servico = lista[indice]["id"] if 0 <= indice < len(lista) else ""
+        self.contas.cadastrar_contato(nome, servico, identificador)
+        self.ent_contato_nome.delete(0, "end")
+        self.ent_contato_id.delete(0, "end")
+        self._preencher_contatos()
+
+    def _remover_contato(self) -> None:
+        selecao = self.tree_contatos.selection()
+        if not selecao:
+            return
+        nome = self.tree_contatos.item(selecao[0], "values")[0]
+        self.contas.remover_contato(nome)
+        self._preencher_contatos()
+
+    def _preencher_contas(self) -> None:
+        for item in self.tree_contas.get_children():
+            self.tree_contas.delete(item)
+        for conta in self.contas.contas():
+            self.tree_contas.insert("", "end", values=(
+                info_servico(conta.get("servico"))["label"],
+                conta.get("identificador", ""),
+                "sim" if conta.get("monitor") else "não"))
+
+    def _preencher_contatos(self) -> None:
+        for item in self.tree_contatos.get_children():
+            self.tree_contatos.delete(item)
+        for nome, dados in sorted(self.contas.contatos().items()):
+            self.tree_contatos.insert("", "end", values=(
+                nome, info_servico(dados.get("servico"))["label"], dados.get("identificador", "")))
+
+    # -- Notificações ----------------------------------------------------
+    def _tab_notificacoes(self) -> None:
+        aba = ttk.Frame(self.notebook)
+        self.notebook.add(aba, text="Notificações")
+
+        ttk.Label(aba, text="Recados recebidos", anchor="w").pack(fill="x", padx=18, pady=(18, 4))
+        colunas = ("hora", "servico", "remetente", "texto")
+        self.tree_notificacoes = ttk.Treeview(aba, columns=colunas, show="headings", height=8)
+        for col, titulo, largura in (("hora", "Hora", 80), ("servico", "Serviço", 110),
+                                     ("remetente", "Quem mandou", 160),
+                                     ("texto", "Mensagem", 470)):
+            self.tree_notificacoes.heading(col, text=titulo)
+            self.tree_notificacoes.column(col, width=largura, anchor="w")
+        self.tree_notificacoes.pack(fill="x", padx=18, pady=4)
+
+        acoes = ttk.Frame(aba)
+        acoes.pack(fill="x", padx=18, pady=4)
+        ttk.Button(acoes, text="💬 Abrir conversa", command=self._abrir_conversa_ui).pack(side="left", padx=(0, 8))
+        ttk.Button(acoes, text="⏰ Criar lembrete", command=self._criar_lembrete_ui).pack(side="left", padx=(0, 8))
+        ttk.Button(acoes, text="🔊 Ler em voz alta", command=self._ler_mensagem_ui).pack(side="left", padx=(0, 8))
+        ttk.Button(acoes, text="🗑 Limpar lista", command=self._limpar_notificacoes).pack(side="left")
+
+        ttk.Label(aba, text="Lembretes", anchor="w").pack(fill="x", padx=18, pady=(12, 4))
+        colunas_l = ("quando", "texto", "origem")
+        self.tree_lembretes = ttk.Treeview(aba, columns=colunas_l, show="headings", height=6)
+        for col, titulo, largura in (("quando", "Quando", 160), ("texto", "O que lembrar", 300),
+                                     ("origem", "Origem", 360)):
+            self.tree_lembretes.heading(col, text=titulo)
+            self.tree_lembretes.column(col, width=largura, anchor="w")
+        self.tree_lembretes.pack(fill="x", padx=18, pady=4)
+        acoes_l = ttk.Frame(aba)
+        acoes_l.pack(fill="x", padx=18, pady=(4, 14))
+        ttk.Button(acoes_l, text="🗑 Remover lembrete",
+                   command=self._remover_lembrete).pack(side="left", padx=(0, 8))
+        ttk.Button(acoes_l, text="🔄 Atualizar",
+                   command=self._preencher_lembretes).pack(side="left")
+
+        self._notificacoes: List[Dict[str, Any]] = []
+
+    def _preencher_notificacoes(self) -> None:
+        for item in self.tree_notificacoes.get_children():
+            self.tree_notificacoes.delete(item)
+        for dados in reversed(self._notificacoes):
+            self.tree_notificacoes.insert("", "end", values=(
+                dados.get("hora", ""), dados.get("servico", ""),
+                dados.get("remetente", ""), (dados.get("texto") or "")[:80]))
+
+    def _preencher_lembretes(self) -> None:
+        for item in self.tree_lembretes.get_children():
+            self.tree_lembretes.delete(item)
+        for lembrete in self.lembretes.todos():
+            self.tree_lembretes.insert("", "end", values=(
+                lembrete.quando.strftime("%d/%m %H:%M"), lembrete.texto, lembrete.origem))
+
+    def _notificacao_selecionada(self) -> Optional[Dict[str, Any]]:
+        selecao = self.tree_notificacoes.selection()
+        if not selecao:
+            return None
+        indice = self.tree_notificacoes.index(selecao[0])
+        lista = list(reversed(self._notificacoes))
+        if 0 <= indice < len(lista):
+            return lista[indice]
+        return None
+
+    def _abrir_conversa_ui(self) -> None:
+        dados = self._notificacao_selecionada()
+        if not dados:
+            return
+        from assistant.accounts import link_conversa
+        link = link_conversa(dados.get("servico", ""), dados.get("identificador", "")
+                              or dados.get("remetente", ""))
+        if link:
+            import webbrowser
+            webbrowser.open(link)
+            self._log(f"Conversa aberta: {dados.get('remetente')}")
+
+    def _criar_lembrete_ui(self) -> None:
+        dados = self._notificacao_selecionada()
+        if not dados:
+            return
+        resposta = messagebox.askstring("Lembrete", "Quando devo lembrar? (ex.: daqui 2 horas)")
+        if not resposta:
+            return
+        from assistant.reminders import descrever_quando, parse_quando
+        momento = parse_quando(resposta)
+        if momento is None:
+            messagebox.showwarning("Lembrete", "Não entendi o horário.")
+            return
+        texto = f"mandar mensagem para {dados.get('remetente')}"
+        self.lembretes.criar(texto, momento, origem=dados.get("texto", ""),
+                             canal=dados.get("servico", ""), pessoa=dados.get("remetente", ""))
+        self._preencher_lembretes()
+        messagebox.showinfo("Lembrete", f"Combinado: {descrever_quando(momento)}.")
+
+    def _ler_mensagem_ui(self) -> None:
+        dados = self._notificacao_selecionada()
+        if not dados:
+            return
+        texto = dados.get("texto") or ""
+        self.assistente.falante.speak_async(f"Mensagem de {dados.get('remetente')}: {texto}")
+
+    def _limpar_notificacoes(self) -> None:
+        self._notificacoes = []
+        self._preencher_notificacoes()
+
+    def _remover_lembrete(self) -> None:
+        selecao = self.tree_lembretes.selection()
+        if not selecao:
+            return
+        lembretes = self.lembretes.todos()
+        indice = self.tree_lembretes.index(selecao[0])
+        if 0 <= indice < len(lembretes):
+            self.lembretes.remover(lembretes[indice].id)
+        self._preencher_lembretes()
+
     # -- Registros ------------------------------------------------------
     def _tab_registros(self) -> None:
         aba = ttk.Frame(self.notebook)
@@ -326,7 +654,13 @@ class App(tk.Tk):
         self.var_comandos.set(bool(cfg.get("allow_system_commands", False)))
         self.var_overlay.set(bool(cfg.get("show_overlay", True)))
         self.var_audiobridge.set(bool(cfg.get("audiobridge_to_phone", False)))
+        modo = str(cfg.get("overlay_mode") or "ao_ativar")
+        self.cmb_overlay.set(modo if modo in ("ao_ativar", "sempre") else "ao_ativar")
         self._preencher_atalhos()
+        self._preencher_contas()
+        self._preencher_contatos()
+        self._preencher_lembretes()
+        self._preencher_notificacoes()
         self._atualizar_infos()
         if not self.config.get("show_overlay", True):
             self.overlay.hide()
@@ -354,6 +688,7 @@ class App(tk.Tk):
             "speak_confirmations": bool(self.var_falar.get()),
             "allow_system_commands": bool(self.var_comandos.get()),
             "show_overlay": bool(self.var_overlay.get()),
+            "overlay_mode": self.cmb_overlay.get().strip() or "ao_ativar",
             "audiobridge_to_phone": bool(self.var_audiobridge.get()),
         })
         self.config.save()
@@ -543,7 +878,7 @@ class App(tk.Tk):
                                 f"{'chave configurada' if chave else 'sem chave (modo regras)'}")
 
     def _alternar_overlay(self) -> None:
-        self.overlay.toggle()
+        """Liga/desliga o indicador do topo da tela."""
         self._salvar_config()
 
     # ------------------------------------------------------------- loop
@@ -559,8 +894,24 @@ class App(tk.Tk):
                 self._log(f"🎙 {evento.get('texto', '')}")
             elif tipo == "resultado":
                 self._log(f"→ {evento.get('texto', '')}")
+            elif tipo == "overlay":
+                self.overlay.set_visible(bool(evento.get("visivel", True)))
+            elif tipo == "notificacao":
+                dados = dict(evento.get("dados") or {})
+                import time as _t
+                dados["hora"] = _t.strftime("%H:%M:%S")
+                dados["servico"] = info_servico(dados.get("servico"))["label"]
+                self._notificacoes.append(dados)
+                self._preencher_notificacoes()
+                self._log(f"🔔 {dados.get('servico')} — {dados.get('remetente')}: "
+                          f"{dados.get('texto', '')}")
+            elif tipo == "lembrete":
+                self._preencher_lembretes()
+                self._log(f"⏰ {evento.get('dados', {}).get('texto', '')}")
             elif tipo == "log":
                 self._log(evento.get("texto", ""))
+        if str(self.config.get("overlay_mode") or "ao_ativar") == "sempre":
+            self.overlay.set_visible(True)
         self.overlay.refresh()
         self.after(150, self._poll)
 

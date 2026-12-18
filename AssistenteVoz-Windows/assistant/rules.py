@@ -77,6 +77,54 @@ RE_PASTA = re.compile(
     re.IGNORECASE,
 )
 
+RE_CLICAR = re.compile(
+    r"(?:clicar|clica|clique|pressionar|pressiona|selecionar|seleciona)\s+"
+    r"(?:(?:direit[oa]|bot[aã]o\s+direit[oa])\s+)?"
+    r"(?:em|no|na|nos|nas)\s+(?P<alvo>.+)",
+    re.IGNORECASE,
+)
+
+RE_CLICAR_DUPLO = re.compile(
+    r"(?:duplo\s+clique|dois\s+cliques|double\s*click)\s+(?:em|no|na)\s+(?P<alvo>.+)",
+    re.IGNORECASE,
+)
+
+RE_DIGITAR = re.compile(
+    r"(?:digitar|digita|escrever|escreva|teclar|tecla)\s+(?P<texto>.+)",
+    re.IGNORECASE,
+)
+
+RE_LEMBRETE = re.compile(
+    r"(?:me\s+lembra|me\s+lembre|lembrete(?:\s+de)?|cria(?:r)?\s+(?:um\s+)?lembrete|"
+    r"anota(?:r)?|avisar\s+me)\s*(?P<resto>.*)",
+    re.IGNORECASE,
+)
+
+RE_CONVERSA = re.compile(
+    r"(?:manda(?:r)?|envia(?:r)?|responde(?:r)?|escreve(?:r)?|fala(?:r)?\s+com|"
+    r"conversa(?:r)?\s+com|chama(?:r)?)\s+"
+    r"(?:uma\s+mensagem\s+|mensagem\s+|uma\s+)?(?:pra|para|com|ao|a|o)\s+(?P<pessoa>.+)",
+    re.IGNORECASE,
+)
+
+RE_LISTAR = re.compile(
+    r"(?:quais\s+(?:sao\s+)?(?:(?:os|meus|os\s+meus)\s+)?lembretes|listar\s+lembretes|"
+    r"tenho\s+algum\s+lembrete)",
+    re.IGNORECASE,
+)
+
+#_frase de tempo (usada para separar "daqui 2 horas" do resto do comando)
+RE_TEMPO = re.compile(
+    r"(?:daqui|em|depois\s+de|dentro\s+de)\s+"
+    r"(?:\d+(?:[.,]\d+)?|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|"
+    r"onze|doze|meia|meio)\s+"
+    r"(?:minutos?|min|horas?|h|dias?|dia|semanas?|semana|segundos?|s)"
+    r"|(?:amanh[ãa]|hoje)\s*(?:[àa]s\s*)?(?:\d{1,2}(?::\d{2})?(?:\s*(?:h|:)\s*\d{2})?)?"
+    r"|(?:[àa]s)\s*\d{1,2}(?::\d{2})?"
+    r"|\d{1,2}\s*(?:h|:)\s*\d{2}",
+    re.IGNORECASE,
+)
+
 UNIDADES = {"min": 60, "minuto": 60, "minutos": 60, "hora": 3600, "horas": 3600, "h": 3600,
             "segundo": 1, "segundos": 1, "s": 1}
 
@@ -113,6 +161,19 @@ def _tidy_target(target: str) -> str:
     target = re.sub(r"^(?:o|a|os|as|um|uma|meu|minha|app|programa|aplicativo)\s+", "", target,
                     flags=re.IGNORECASE)
     return target.strip(" ,.!?\"'")
+
+
+def _separar_tempo(texto: str):
+    """Separa o trecho de tempo do resto.
+
+    'daqui 2 horas de falar com a Maria' -> ('daqui 2 horas', 'falar com a Maria')
+    """
+    m = RE_TEMPO.search(texto or "")
+    if not m:
+        return "", (texto or "").strip(" ,.")
+    quando = m.group(0).strip()
+    resto = (texto[:m.start()] + " " + texto[m.end():]).strip(" ,.")
+    return quando, resto
 
 
 def _site_url(target: str) -> Optional[str]:
@@ -238,6 +299,92 @@ def parse(transcript: str, config=None) -> Optional[Dict[str, Any]]:
             "confianca": 0.8,
             "origem": "regras",
         }
+
+    # --- clicar na tela -------------------------------------------------
+    m = RE_CLICAR_DUPLO.search(texto)
+    if m:
+        alvo = _tidy_target(m.group("alvo"))
+        return {
+            "ferramenta": "clicar_no_elemento",
+            "argumentos": {"alvo": alvo, "acao": "duplo_clique"},
+            "anuncio": f"Vou dar um duplo clique em {alvo}",
+            "resposta": f"Sim senhor, fiz duplo clique em {alvo}.",
+            "confianca": 0.9,
+            "origem": "regras",
+        }
+
+    m = RE_CLICAR.search(texto)
+    if m:
+        alvo = _tidy_target(m.group("alvo"))
+        acao = "clique"
+        if re.search(r"clique\s+direito|direito\s+no|bot[aã]o\s+direito", texto, re.IGNORECASE):
+            acao = "clique_direito"
+        elif re.search(r"triplo", texto, re.IGNORECASE):
+            acao = "triplo_clique"
+        return {
+            "ferramenta": "clicar_no_elemento",
+            "argumentos": {"alvo": alvo, "acao": acao},
+            "anuncio": f"Vou clicar em {alvo}",
+            "resposta": f"Sim senhor, cliquei em {alvo}.",
+            "confianca": 0.85,
+            "origem": "regras",
+        }
+
+    # --- digitar --------------------------------------------------------
+    m = RE_DIGITAR.search(texto)
+    if m:
+        conteudo = m.group("texto").strip()
+        return {
+            "ferramenta": "digitar_texto",
+            "argumentos": {"texto": conteudo, "enter": "false"},
+            "anuncio": "Vou digitar isso",
+            "resposta": "Sim senhor, digitei.",
+            "confianca": 0.8,
+            "origem": "regras",
+        }
+
+    # --- lista de lembretes (antes do "me lembra") ----------------------
+    if RE_LISTAR.search(texto):
+        return {
+            "ferramenta": "listar_lembretes",
+            "argumentos": {},
+            "anuncio": "Vou ver seus lembretes",
+            "resposta": "Sim senhor.",
+            "confianca": 0.8,
+            "origem": "regras",
+        }
+
+    # --- lembrete -------------------------------------------------------
+    m = RE_LEMBRETE.search(texto)
+    if m:
+        resto = (m.group("resto") or "").strip(" ,.")
+        if resto:
+            quando_texto, conteudo = _separar_tempo(resto)
+            conteudo = re.sub(r"^(?:de|do|da|para|pra|sobre)\s+", "", conteudo, flags=re.IGNORECASE)
+            if not conteudo:
+                conteudo = "lembrete"
+            return {
+                "ferramenta": "criar_lembrete",
+                "argumentos": {"texto": conteudo, "quando": quando_texto},
+                "anuncio": f"Vou criar um lembrete {quando_texto}",
+                "resposta": f"Sim senhor, deixei um lembrete {quando_texto}.",
+                "confianca": 0.85,
+                "origem": "regras",
+            }
+
+    # --- conversa com alguém --------------------------------------------
+    m = RE_CONVERSA.search(texto)
+    if m:
+        pessoa = _tidy_target(m.group("pessoa"))
+        if pessoa:
+            return {
+                "ferramenta": "abrir_conversa",
+                "argumentos": {"pessoa": pessoa},
+                "anuncio": f"Vou abrir a conversa com {pessoa}",
+                "resposta": f"Sim senhor, estou abrindo a conversa com {pessoa}.",
+                "confianca": 0.8,
+                "origem": "regras",
+            }
 
     # --- site -----------------------------------------------------------
     m = RE_SITE.search(texto)

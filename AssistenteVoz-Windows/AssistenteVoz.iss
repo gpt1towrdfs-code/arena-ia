@@ -3,7 +3,7 @@
 ; (desinstalador, pasta, atalhos, registro e processos em execução).
 
 #define AppName "Assistente de Voz"
-#define AppVersion "3.0"
+#define AppVersion "4.0"
 #define AppExe "AssistenteVoz.exe"
 
 [Setup]
@@ -15,7 +15,7 @@ DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 OutputDir=installer
-OutputBaseFilename=SetupAssistenteVoz.3
+OutputBaseFilename=SetupAssistenteVoz.4
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -40,6 +40,10 @@ Type: filesandordirs; Name: "{app}\adb"
 Source: "dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 ; Ferramenta ADB (platform-tools): usada para mandar a voz para o celular (AudioBridge).
 Source: "adb\*"; DestDir: "{app}\adb"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+; Pasta "modelos": prints recortados da tela para o Jarvis clicar por voz.
+Source: "modelos\*"; DestDir: "{app}\modelos"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+; Tesseract (OCR): le o texto da tela para clicar em menus e botoes.
+Source: "tesseract\*"; DestDir: "{app}\tesseract"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"

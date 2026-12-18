@@ -115,6 +115,11 @@ class StatusOverlay:
             self._visivel = not self._visivel
             return self._visivel
 
+    def set_visible(self, visivel: bool) -> None:
+        """Mostra ou esconde o pop-up (chamado pela thread da UI)."""
+        with self._lock:
+            self._visivel = bool(visivel)
+
     @property
     def visivel(self) -> bool:
         with self._lock:

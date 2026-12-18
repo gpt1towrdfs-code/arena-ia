@@ -236,10 +236,14 @@ def _volume_key(acao: str) -> bool:
 class ToolRegistry:
     """Catálogo de ferramentas: descrição (para a IA) + execução."""
 
-    def __init__(self, config, speaker=None, logger: Optional[Callable[[str], None]] = None):
+    def __init__(self, config, speaker=None, logger: Optional[Callable[[str], None]] = None,
+                 contas=None, lembretes=None, contexto=None):
         self.config = config
         self.speaker = speaker
         self.log = logger or (lambda msg: None)
+        self.contas = contas
+        self.lembretes = lembretes
+        self.contexto = contexto if contexto is not None else {}
         self._timers: List[threading.Timer] = []
         self._tools: Dict[str, Dict[str, Any]] = {}
         self._register_defaults()
@@ -345,6 +349,69 @@ class ToolRegistry:
             {"comando": "Comando a executar"},
             self._executar_comando,
         )
+        self.registrar(
+            "clicar_no_elemento",
+            "Clicar em um elemento da tela",
+            "Clica em um botão, ícone ou item da tela. Se existir um print do elemento na pasta "
+            "'modelos' (com o mesmo nome), usa a imagem; senão procura pelo texto na tela.",
+            {"alvo": "Nome do elemento (como o usuário falou)",
+             "acao": "clique | duplo_clique | clique_direito | triplo_clique"},
+            self._clicar_no_elemento,
+        )
+        self.registrar(
+            "clicar_em_texto",
+            "Clicar em um texto da tela",
+            "Clica em um texto escrito na tela (menus, botões com texto).",
+            {"texto": "Texto exato (ou aproximado) que está na tela",
+             "acao": "clique | duplo_clique | clique_direito"},
+            self._clicar_em_texto,
+        )
+        self.registrar(
+            "digitar_texto",
+            "Digitar texto",
+            "Digita um texto no teclado, no programa que estiver em foco.",
+            {"texto": "Texto a digitar", "enter": "true/false para apertar Enter depois"},
+            self._digitar_texto,
+        )
+        self.registrar(
+            "criar_lembrete",
+            "Criar lembrete",
+            "Cria um lembrete para mais tarde (ex.: 'daqui 2 horas me lembra de falar com a Maria').",
+            {"texto": "O que lembrar", "quando": "Quando (em português: 'daqui 20 minutos', "
+                                                  "'amanhã às 9')"},
+            self._criar_lembrete,
+        )
+        self.registrar(
+            "abrir_conversa",
+            "Abrir conversa",
+            "Abre a conversa com uma pessoa em uma rede (WhatsApp, Instagram, TikTok, "
+            "Gmail, Telegram...).",
+            {"pessoa": "Nome da pessoa ou identificador (e-mail, telefone, @usuario)",
+             "servico": "Serviço (whatsapp, gmail, instagram...)",
+             "mensagem": "Mensagem para deixar escrita (opcional)"},
+            self._abrir_conversa,
+        )
+        self.registrar(
+            "responder_mensagem",
+            "Responder mensagem",
+            "Responde a última mensagem recebida, abrindo a conversa com o texto escrito.",
+            {"texto": "Mensagem a enviar"},
+            self._responder_mensagem,
+        )
+        self.registrar(
+            "listar_lembretes",
+            "Listar lembretes",
+            "Lista os lembretes pendentes.",
+            {},
+            self._listar_lembretes,
+        )
+        self.registrar(
+            "executar_atalho",
+            "Executar atalho",
+            "Executa um atalho de voz cadastrado pelo usuário (ex.: 'meu jogo', 'trabalho').",
+            {"nome": "Nome do atalho"},
+            self._executar_atalho,
+        )
 
     # ------------------------------------------------------------ execução
     def executar(self, id_: str, argumentos: Dict[str, Any]) -> ToolResult:
@@ -362,6 +429,14 @@ class ToolRegistry:
         alvo = str(args.get("alvo") or args.get("target") or args.get("nome") or "").strip()
         if not alvo:
             return ToolResult(False, "Não disse qual aplicativo abrir.")
+
+        # Atalho de voz cadastrado pelo usuário ("meu jogo" -> abrir_app)
+        atalho = self.config.atalho(alvo)
+        if atalho and str(atalho.get("tipo")) in ("abrir_app", "app"):
+            return self._abrir_app({"alvo": str(atalho.get("alvo") or alvo)})
+        if atalho and str(atalho.get("tipo")) not in ("abrir_app", "app"):
+            return self._executar_atalho({"nome": alvo})
+
         info = resolver_app(alvo, self.config)
         tipo = info["tipo"]
 
@@ -541,4 +616,161 @@ class ToolRegistry:
                 subprocess.Popen(comando, shell=True)
             return ToolResult(True, f"Sim senhor, executei: {comando}.")
         except Exception as exc:
-            return ToolResult(False, f"Não consegui executar o comando: {exc}")
+            return ToolResult(False, "Não consegui executar o comando: {exc}")
+
+    # ------------------------------------------------------- tela/teclado
+    def _clicar_no_elemento(self, args: Dict[str, Any]) -> ToolResult:
+        alvo = str(args.get("alvo") or args.get("nome") or args.get("elemento") or "").strip()
+        if not alvo:
+            return ToolResult(False, "Não disse o que devo clicar.")
+        acao = normalize(str(args.get("acao") or "clique"))
+        from . import vision
+        achado = vision.procurar_elemento(alvo)
+        if not achado:
+            modelos = vision.listar_modelos()
+            dica = (f" Coloque um print do elemento na pasta 'modelos' com o nome "
+                    f"'{alvo}.png'." if modelos else
+                    f" Coloque um print do elemento na pasta 'modelos' ({vision.pasta_modelos()}).")
+            return ToolResult(False, f"Não encontrei '{alvo}' na tela.{dica}")
+        vezes = {"clique": 1, "duplo_clique": 2, "duplo clique": 2,
+                 "triplo_clique": 3, "triplo clique": 3}.get(acao, 1)
+        botao = "direito" if "direito" in acao else "esquerdo"
+        if not vision.clicar(achado["x"], achado["y"], botao, vezes):
+            return ToolResult(False, "Não consegui mover o mouse até o elemento.")
+        rotulo = {"clique": "cliquei", "duplo_clique": "fiz duplo clique",
+                  "triplo_clique": "fiz triplo clique"}.get(acao, "cliquei")
+        return ToolResult(True, f"Sim senhor, {rotulo} em {alvo}.",
+                          fala=f"Sim senhor, {rotulo} em {alvo}.")
+
+    def _clicar_em_texto(self, args: Dict[str, Any]) -> ToolResult:
+        texto = str(args.get("texto") or args.get("alvo") or "").strip()
+        if not texto:
+            return ToolResult(False, "Não disse qual texto devo clicar.")
+        acao = normalize(str(args.get("acao") or "clique"))
+        from . import vision
+        achado = vision.achar_texto(texto) or vision.achar_ui(texto)
+        if not achado:
+            return ToolResult(False, f"Não encontrei o texto '{texto}' na tela.")
+        vezes = 2 if "duplo" in acao else 1
+        botao = "direito" if "direito" in acao else "esquerdo"
+        if not vision.clicar(achado["x"], achado["y"], botao, vezes):
+            return ToolResult(False, "Não consegui clicar no texto.")
+        return ToolResult(True, f"Sim senhor, cliquei em '{texto}'.")
+
+    def _digitar_texto(self, args: Dict[str, Any]) -> ToolResult:
+        texto = str(args.get("texto") or args.get("mensagem") or "")
+        if not texto:
+            return ToolResult(False, "Não recebi o texto para digitar.")
+        from . import vision
+        if not vision.digitar_texto(texto):
+            return ToolResult(False, "Não consegui digitar esse texto.")
+        apertar = str(args.get("enter", "")).lower() in ("true", "1", "sim", "s", "yes")
+        if apertar:
+            vision.apertar_tecla("enter")
+        return ToolResult(True, f"Sim senhor, digitei: {texto}.")
+
+    # ---------------------------------------------------------- lembretes
+    def _criar_lembrete(self, args: Dict[str, Any]) -> ToolResult:
+        from .reminders import descrever_quando, parse_quando
+        texto = str(args.get("texto") or args.get("lembrete") or args.get("tarefa") or "").strip()
+        quando_texto = str(args.get("quando") or args.get("horario") or args.get("tempo") or "")
+        if not texto:
+            texto = "lembrete"
+        momento = parse_quando(quando_texto)
+        if momento is None:
+            return ToolResult(False, "Não entendi quando devo lembrar. "
+                                     "Diga por exemplo 'daqui 20 minutos' ou 'amanhã às 9'.")
+        if self.lembretes is None:
+            return ToolResult(False, "O serviço de lembretes não está disponível.")
+        origem = ""
+        canal = pessoa = ""
+        notificacao = self.contexto.get("notificacao")
+        if notificacao is not None:
+            origem = notificacao.resumo()
+            canal, pessoa = notificacao.servico, notificacao.remetente
+        lembrete = self.lembretes.criar(texto, momento, origem=origem, canal=canal, pessoa=pessoa)
+        quando = descrever_quando(momento)
+        return ToolResult(True, f"Sim senhor, deixei um lembrete {quando}: {texto}.",
+                          fala=f"Sim senhor, deixei um lembrete {quando}: {texto}.",
+                          dados={"id": lembrete.id, "quando": momento.isoformat()})
+
+    def _listar_lembretes(self, args: Dict[str, Any]) -> ToolResult:
+        if self.lembretes is None:
+            return ToolResult(False, "O serviço de lembretes não está disponível.")
+        lembretes = self.lembretes.todos()
+        if not lembretes:
+            return ToolResult(True, "Não há lembretes pendentes, senhor.")
+        from .reminders import descrever_quando
+        lista = "; ".join(f"{descrever_quando(l.quando)}: {l.texto}" for l in lembretes[:5])
+        return ToolResult(True, f"Você tem {len(lembretes)} lembrete(s), senhor: {lista}.")
+
+    # ----------------------------------------------------------- conversas
+    def _abrir_conversa(self, args: Dict[str, Any]) -> ToolResult:
+        from .accounts import info_servico, link_conversa
+        pessoa = str(args.get("pessoa") or args.get("nome") or args.get("alvo") or "").strip()
+        servico = str(args.get("servico") or args.get("canal") or "").strip().lower()
+        mensagem = str(args.get("mensagem") or args.get("texto") or "")
+        if not pessoa:
+            return ToolResult(False, "Não disse com quem devo falar.")
+
+        identificador = pessoa
+        rotulo_pessoa = pessoa
+        if self.contas is not None:
+            contato = self.contas.achar_contato(pessoa)
+            if contato:
+                identificador = contato.get("identificador", "")
+                servico = servico or contato.get("servico", "")
+                rotulo_pessoa = pessoa
+        if not servico:
+            servico = "whatsapp"
+        link = link_conversa(servico, identificador, mensagem)
+        if not link:
+            return ToolResult(False, f"Não sei abrir conversa no {info_servico(servico)['label']}.")
+        import webbrowser
+        webbrowser.open(link)
+        rotulo = info_servico(servico).get("label", servico)
+        return ToolResult(True, f"Sim senhor, estou abrindo a conversa com {rotulo_pessoa} no {rotulo}.")
+
+    def _responder_mensagem(self, args: Dict[str, Any]) -> ToolResult:
+        from .accounts import info_servico, link_conversa
+        texto = str(args.get("texto") or args.get("mensagem") or "").strip()
+        notificacao = self.contexto.get("notificacao")
+        if notificacao is None:
+            return ToolResult(False, "Não tenho nenhuma mensagem pendente para responder.")
+        if not texto:
+            return ToolResult(False, "Não recebi o texto da resposta.")
+        alvo = notificacao.identificador or notificacao.remetente
+        link = link_conversa(notificacao.servico, alvo, texto)
+        if not link:
+            return ToolResult(False, f"Não consegui abrir a conversa no "
+                                     f"{info_servico(notificacao.servico)['label']}.")
+        import webbrowser
+        webbrowser.open(link)
+        self.contexto["notificacao"] = None
+        return ToolResult(True, f"Sim senhor, estou abrindo a conversa com "
+                                f"{notificacao.remetente} no "
+                                f"{info_servico(notificacao.servico)['label']}.")
+
+    # ------------------------------------------------------------- atalhos
+    def _executar_atalho(self, args: Dict[str, Any]) -> ToolResult:
+        nome = str(args.get("nome") or args.get("atalho") or "").strip()
+        if not nome:
+            return ToolResult(False, "Não disse qual atalho devo executar.")
+        atalho = self.config.atalho(nome)
+        if atalho is None:
+            return ToolResult(False, f"Não tenho o atalho '{nome}'.")
+        tipo = str(atalho.get("tipo") or "abrir_app")
+        alvo = str(atalho.get("alvo") or "")
+        if tipo in ("abrir_app", "app"):
+            return self._abrir_app({"alvo": alvo})
+        if tipo in ("abrir_site", "site"):
+            return self._abrir_site({"url": alvo})
+        if tipo == "conversa":
+            return self._abrir_conversa({"pessoa": alvo})
+        if tipo == "clique":
+            return self._clicar_no_elemento({"alvo": alvo})
+        if tipo == "comando":
+            return self._executar_comando({"comando": alvo})
+        if tipo in ("media", "volume", "timer"):
+            return self.executar(tipo, {"acao": alvo} if tipo != "timer" else {"segundos": alvo})
+        return ToolResult(False, f"Tipo de atalho desconhecido: {tipo}")
