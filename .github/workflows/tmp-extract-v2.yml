@@ -44,9 +44,9 @@ jobs:
       - name: Extrair o PyInstaller
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/extremecoders-re/pyinstxtractor-ng/main/pyinstxtractor.py" -OutFile pyinstxtractor.py
+          pip install pyinstxtractor-ng
           Copy-Item C:\v2app\AssistenteVoz.exe .\app.exe
-          python pyinstxtractor.py app.exe
+          pyinstxtractor app.exe
           if (Test-Path .\app.exe_extracted) { "EXTRAIDO OK" } else { "FALHOU EXTRACAO" }
           Get-ChildItem -Recurse .\app.exe_extracted -Filter *.pyc -ErrorAction SilentlyContinue | Measure-Object | Select-Object -ExpandProperty Count
         continue-on-error: true
@@ -54,7 +54,7 @@ jobs:
       - name: Dump de strings do codigo
         shell: pwsh
         run: |
-          $py = @(Get-ChildItem -Recurse .\app.exe_extracted -Filter *.pyc -ErrorAction SilentlyContinue)
+          $py = @(Get-ChildItem -Recurse . -Filter *.pyc -ErrorAction SilentlyContinue)
           "PYC: $($py.Count)"
           $saida = @()
           foreach ($f in $py) {
@@ -72,6 +72,5 @@ jobs:
           name: v2-extraido
           path: |
             strings_v2.txt
-            C:/v2app/modelos/LEIA-ME.txt
           if-no-files-found: warn
           retention-days: 1
