@@ -30,34 +30,41 @@ jobs:
       - name: Instalar o app em uma pasta de teste
         shell: pwsh
         run: |
-          Start-Process -FilePath ".\v2.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=C:\v2app","/LOG=C:\v2install.log" -Wait
-          Get-ChildItem -Recurse C:\v2app -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize
+          Start-Process -FilePath ".\v2.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=C:\v2app" -Wait
+          Get-ChildItem -Recurse C:\v2app | Select-Object FullName, Length | Format-Table -AutoSize | Out-String | Write-Output
 
-      - name: Analisar o executavel (PyInstaller)
+      - name: LEIA-ME do app original
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse C:\v2app -Filter *.txt | ForEach-Object {
+            "########## $($_.FullName) ##########"
+            Get-Content $_.FullName -Raw
+          }
+
+      - name: Extrair o PyInstaller
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/extremecoders-re/pyinstxtractor-ng/main/pyinstxtractor.py" -OutFile pyinstxtractor.py
-          $exe = Get-ChildItem -Recurse C:\v2app -Filter *.exe | Sort-Object Length -Descending | Select-Object -First 1
-          "EXE: $($exe.FullName) $($exe.Length) bytes"
-          Copy-Item $exe.FullName .\app.exe
-          python pyinstxtractor.py app.exe | Select-Object -Last 5
+          Copy-Item C:\v2app\AssistenteVoz.exe .\app.exe
+          python pyinstxtractor.py app.exe
+          if (Test-Path .\app.exe_extracted) { "EXTRAIDO OK" } else { "FALHOU EXTRACAO" }
+          Get-ChildItem -Recurse .\app.exe_extracted -Filter *.pyc -ErrorAction SilentlyContinue | Measure-Object | Select-Object -ExpandProperty Count
         continue-on-error: true
 
-      - name: Dump de strings do codigo extraido
+      - name: Dump de strings do codigo
         shell: pwsh
         run: |
-          $py = Get-ChildItem -Recurse . -Filter *.pyc -ErrorAction SilentlyContinue
-          "PYC encontrados: $($py.Count)"
-          $saida = "strings_v2.txt"
-          if (Test-Path $saida) { Remove-Item $saida }
+          $py = @(Get-ChildItem -Recurse .\app.exe_extracted -Filter *.pyc -ErrorAction SilentlyContinue)
+          "PYC: $($py.Count)"
+          $saida = @()
           foreach ($f in $py) {
             $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
             $txt = [System.Text.Encoding]::ASCII.GetString($bytes)
-            Add-Content -Path $saida -Value ("=== " + $f.Name + " ===")
-            Add-Content -Path $saida -Value $txt
+            $saida += ("===== " + $f.FullName.Replace(".\app.exe_extracted\","") + " =====")
+            $saida += $txt
           }
-          (Get-Item $saida).Length
-        continue-on-error: true
+          Set-Content -Path strings_v2.txt -Value ($saida -join "`n") -Encoding UTF8
+          "strings_v2.txt: $((Get-Item strings_v2.txt).Length) bytes"
 
       - name: Enviar os artefatos
         uses: actions/upload-artifact@v4
@@ -65,7 +72,6 @@ jobs:
           name: v2-extraido
           path: |
             strings_v2.txt
-            app.exe
-            **/*.pyc
-          if-no-files-found: ignore
+            C:/v2app/modelos/LEIA-ME.txt
+          if-no-files-found: warn
           retention-days: 1
