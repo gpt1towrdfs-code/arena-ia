@@ -1,0 +1,71 @@
+name: TMP - Extrair e analisar o Assistente de Voz v2
+
+on:
+  push:
+    branches: ["tmp/extract-v2"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extrair:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Baixar o instalador v2
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $url = "https://github.com/gpt1towrdfs-code/arena-ia/releases/download/assistentedevoz/SetupAssistenteVoz.2.exe"
+          Invoke-WebRequest -Uri $url -OutFile v2.exe -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+          (Get-Item v2.exe).Length
+
+      - name: Instalar o app em uma pasta de teste
+        shell: pwsh
+        run: |
+          Start-Process -FilePath ".\v2.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=C:\v2app","/LOG=C:\v2install.log" -Wait
+          Get-ChildItem -Recurse C:\v2app -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize
+
+      - name: Analisar o executavel (PyInstaller)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/extremecoders-re/pyinstxtractor-ng/main/pyinstxtractor.py" -OutFile pyinstxtractor.py
+          $exe = Get-ChildItem -Recurse C:\v2app -Filter *.exe | Sort-Object Length -Descending | Select-Object -First 1
+          "EXE: $($exe.FullName) $($exe.Length) bytes"
+          Copy-Item $exe.FullName .\app.exe
+          python pyinstxtractor.py app.exe | Select-Object -Last 5
+        continue-on-error: true
+
+      - name: Dump de strings do codigo extraido
+        shell: pwsh
+        run: |
+          $py = Get-ChildItem -Recurse . -Filter *.pyc -ErrorAction SilentlyContinue
+          "PYC encontrados: $($py.Count)"
+          $saida = "strings_v2.txt"
+          if (Test-Path $saida) { Remove-Item $saida }
+          foreach ($f in $py) {
+            $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+            $txt = [System.Text.Encoding]::ASCII.GetString($bytes)
+            Add-Content -Path $saida -Value ("=== " + $f.Name + " ===")
+            Add-Content -Path $saida -Value $txt
+          }
+          (Get-Item $saida).Length
+        continue-on-error: true
+
+      - name: Enviar os artefatos
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-extraido
+          path: |
+            strings_v2.txt
+            app.exe
+            **/*.pyc
+          if-no-files-found: ignore
+          retention-days: 1
