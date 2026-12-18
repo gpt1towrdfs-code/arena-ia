@@ -1,0 +1,68 @@
+name: AudioBridge Windows - Setup.exe
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "AudioBridge-Windows/**"
+      - ".github/workflows/audiobridge-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: AudioBridge-Windows
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Baixar ADB (platform-tools)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile pt.zip
+          Expand-Archive pt.zip -DestinationPath pt
+          New-Item -ItemType Directory -Force -Path adb | Out-Null
+          Copy-Item pt/platform-tools/* adb -Recurse -Force
+
+      - name: Gerar AudioBridge.exe
+        run: pyinstaller --noconsole --onefile --name AudioBridge app.py
+
+      - name: Instalar Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Gerar Setup.exe
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" AudioBridge.iss'
+
+      - name: Enviar artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: AudioBridge-Setup
+          path: AudioBridge-Windows/installer/*.exe
+
+      - name: Publicar release com link de download
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "audiobridge-windows-v1.0"
+          $file = Get-ChildItem installer -Filter *.exe | Select-Object -First 1
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $file.FullName --clobber --repo "${{ github.repository }}"
+          } else {
+            gh release create $tag $file.FullName --repo "${{ github.repository }}" --title "AudioBridge Windows 1.0" --notes "Instalador do AudioBridge para Windows (lado do PC). Baixe o Setup e execute."
+          }
