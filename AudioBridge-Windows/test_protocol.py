@@ -45,7 +45,7 @@ def main():
     t.start()
     ready.wait(5)
 
-    eng = engine.Engine(SineSource(48000), adb_path=None,
+    eng = engine.Engine(lambda: SineSource(48000), adb_path=None,
                         on_state=lambda s, m: states.append((s, m)),
                         on_stats=lambda b, k: None)
     eng.start()

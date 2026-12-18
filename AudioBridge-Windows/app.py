@@ -4,14 +4,14 @@ Replica a tela do AudioBridge 1.0 (APK): indicador colorido, status,
 contador de dados/taxa e botões Conectar / Desconectar.
 """
 import os
+import queue
 import sys
 import tkinter as tk
-from tkinter import messagebox
 
 import engine
 from engine import STATE_ERROR, STATE_PLAYING, STATE_STOPPED, STATE_WAITING
 
-# Cores do APK original (ARGB convertido para RGB)
+# Cores do APK original
 COLOR_GRAY = "#9E9E9E"    # desconectado
 COLOR_AMBER = "#FFA000"   # aguardando
 COLOR_GREEN = "#4CAF50"   # enviando áudio
@@ -26,24 +26,31 @@ def app_dir() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 
+def make_loopback_source():
+    from audio_sources import LoopbackSource  # import dentro da thread: erros viram status
+    return LoopbackSource()
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_TITLE)
-        self.geometry("360x300")
+        self.geometry("380x310")
         self.resizable(False, False)
         self.configure(bg="#FAFAFA")
 
         self.engine = None
+        self._closing = False
         self.shown_state = STATE_STOPPED
         self._stats = (0, 0.0)
+        self._events = queue.Queue()   # mensagens da thread do motor para a UI
 
         self.canvas = tk.Canvas(self, width=40, height=40, bg="#FAFAFA", highlightthickness=0)
         self.canvas.pack(pady=(28, 6))
         self.indicator = self.canvas.create_oval(4, 4, 36, 36, fill=COLOR_GRAY, outline="")
 
-        self.status = tk.Label(self, text="Desconectado", font=("Segoe UI", 14, "bold"),
-                               bg="#FAFAFA", fg="#212121")
+        self.status = tk.Label(self, text="Desconectado", font=("Segoe UI", 13, "bold"),
+                               bg="#FAFAFA", fg="#212121", wraplength=350)
         self.status.pack()
         self.info = tk.Label(self, text="", font=("Segoe UI", 10), bg="#FAFAFA", fg="#616161")
         self.info.pack(pady=(6, 18))
@@ -57,14 +64,30 @@ class App(tk.Tk):
         self.btn_disconnect.pack(side="left", padx=8)
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
-        self._tick()
+        self.after(100, self._poll)
+        self.after(2000, self._tick)
 
-    # ---- callbacks vindos da thread do motor (repassados à thread da UI) ----
+    # ---- thread do motor -> fila (nunca mexe no Tk direto) ----
     def _on_state(self, state, message):
-        self.after(0, self._apply_state, state, message)
+        self._events.put(("state", state, message))
 
     def _on_stats(self, sent, kbps):
-        self._stats = (sent, kbps)
+        self._events.put(("stats", sent, kbps))
+
+    # ---- thread da UI ----
+    def _poll(self):
+        if self._closing:
+            return
+        try:
+            while True:
+                ev = self._events.get_nowait()
+                if ev[0] == "state":
+                    self._apply_state(ev[1], ev[2])
+                else:
+                    self._stats = (ev[1], ev[2])
+        except queue.Empty:
+            pass
+        self.after(100, self._poll)
 
     def _apply_state(self, state, message):
         self.shown_state = state
@@ -77,7 +100,7 @@ class App(tk.Tk):
             self._set_buttons(connected=True)
         elif state == STATE_ERROR:
             self._set_color(COLOR_RED)
-            self._set_buttons(connected=True)
+            self._set_buttons(connected=False)  # permite tentar de novo
         else:
             self._set_color(COLOR_GRAY)
             self.info.config(text="")
@@ -92,6 +115,8 @@ class App(tk.Tk):
 
     def _tick(self):
         """A cada 2 s atualiza o contador, como o ticker do APK."""
+        if self._closing:
+            return
         if self.engine is not None and self.engine.is_alive():
             sent, kbps = self._stats
             self.info.config(text=f"Enviado: {sent // 1024} KB  |  {kbps:.0f} kbps")
@@ -101,23 +126,19 @@ class App(tk.Tk):
     def connect(self):
         if self.engine is not None and self.engine.is_alive():
             return
-        try:
-            from audio_sources import LoopbackSource
-            source = LoopbackSource()
-        except Exception as e:
-            messagebox.showerror(APP_TITLE, f"Não foi possível acessar o áudio do Windows:\n{e}")
-            return
         self._stats = (0, 0.0)
-        self._apply_state(STATE_WAITING, "Iniciando...")
-        self.engine = engine.Engine(source, engine.find_adb(app_dir()),
+        self._apply_state(STATE_WAITING, "Iniciando...")   # resposta imediata ao clique
+        self.engine = engine.Engine(make_loopback_source, engine.find_adb(app_dir()),
                                     self._on_state, self._on_stats)
         self.engine.start()
 
     def disconnect(self):
         if self.engine is not None:
             self.engine.stop()
+            self._apply_state(STATE_STOPPED, "Desconectando...")
 
     def on_close(self):
+        self._closing = True
         self.disconnect()
         self.after(300, self.destroy)
 

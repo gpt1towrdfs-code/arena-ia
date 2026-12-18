@@ -51,9 +51,10 @@ def adb_forward(adb: str):
 class Engine(threading.Thread):
     """Captura o áudio (source) e envia ao celular, reconectando sozinho."""
 
-    def __init__(self, source, adb_path, on_state, on_stats):
+    def __init__(self, source_factory, adb_path, on_state, on_stats):
         super().__init__(name="AudioBridge-Sender", daemon=True)
-        self.source = source
+        self.source_factory = source_factory  # cria a captura dentro da thread
+        self.source = None
         self.adb_path = adb_path
         self.on_state = on_state      # (state:int, message:str)
         self.on_stats = on_stats      # (bytes_sent:int, kbps:float)
@@ -71,18 +72,24 @@ class Engine(threading.Thread):
                 pass
 
     def run(self):
+        failed = False
         try:
             self._loop()
-        except Exception as e:  # erro inesperado de captura, etc.
-            self.on_state(STATE_ERROR, f"Falha no áudio: {e}")
+        except Exception as e:  # erro de áudio ou inesperado
+            failed = True
+            self.on_state(STATE_ERROR, f"Erro: {e}")
         finally:
-            try:
-                self.source.close()
-            except Exception:
-                pass
-            self.on_state(STATE_STOPPED, "Desconectado")
+            if self.source is not None:
+                try:
+                    self.source.close()
+                except Exception:
+                    pass
+            if not failed:
+                self.on_state(STATE_STOPPED, "Desconectado")
 
     def _loop(self):
+        self.on_state(STATE_WAITING, "Iniciando...")
+        self.source = self.source_factory()
         self.source.open()
         while not self._stop_evt.is_set():
             self.on_state(STATE_WAITING, "Aguardando o celular...")
