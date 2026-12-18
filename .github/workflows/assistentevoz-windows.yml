@@ -1,11 +1,10 @@
 name: Assistente de Voz - Setup.exe
 
+# A publicação da release é MANUAL de propósito: as releases anteriores do
+# Assistente de Voz foram apagadas e não devem voltar sozinhas a cada push.
+# Para gerar um novo instalador: aba Actions -> "Assistente de Voz - Setup.exe"
+# -> Run workflow.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "AssistenteVoz-Windows/**"
-      - ".github/workflows/assistentevoz-windows.yml"
   workflow_dispatch:
 
 permissions:
