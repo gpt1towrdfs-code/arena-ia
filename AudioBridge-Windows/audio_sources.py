@@ -50,7 +50,7 @@ class LoopbackSource:
         self._dev = self._pa.get_default_wasapi_loopback()
         self.sample_rate = int(self._dev["defaultSampleRate"])
         self._channels = int(self._dev["maxInputChannels"])
-        self._q = queue.Queue(maxsize=100)
+        self._q = queue.Queue(maxsize=8)  # ~160 ms de fila: latência limitada
         self._stream = None
 
     def open(self):
@@ -68,10 +68,19 @@ class LoopbackSource:
 
     def _callback(self, in_data, frame_count, time_info, status):
         frames = np.frombuffer(in_data, dtype=np.float32).reshape(-1, self._channels).copy()
+        block = to_stereo_s16(frames, self._channels)
         try:
-            self._q.put_nowait(to_stereo_s16(frames, self._channels))
+            self._q.put_nowait(block)
         except queue.Full:
-            pass  # descarta se o envio estiver atrasado
+            # Fila cheia = envio atrasado: descarta o áudio mais antigo para não acumular delay
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._q.put_nowait(block)
+            except queue.Full:
+                pass
         return (None, self._pyaudio.paContinue)
 
     def read(self):

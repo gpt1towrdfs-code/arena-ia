@@ -111,6 +111,8 @@ class Engine(threading.Thread):
             try:
                 sock.settimeout(None)
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                # Buffer de envio pequeno: evita que o TCP acumule áudio (delay)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
                 sock.sendall(build_header(self.source.sample_rate))
                 self.on_state(STATE_PLAYING, "Enviando áudio do PC")
                 last_t, last_bytes = time.monotonic(), self.bytes_sent
