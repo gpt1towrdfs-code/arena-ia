@@ -1,0 +1,26 @@
+# Dependências do Assistente de Voz (Windows)
+# Instalação: pip install -r requirements.txt
+
+# Áudio do sistema (loopback) + microfone
+PyAudioWPatch==0.2.12.7
+numpy>=1.26
+
+# Transcrição de voz (STT)
+SpeechRecognition>=3.10          # Google Web Speech (sem chave, requer internet)
+requests>=2.31                   # Whisper / IA (chave de API)
+
+# Voz do Jarvis (TTS)
+edge-tts>=6.1                    # vozes neurais (pt-BR-AntonioNeural = estilo Jarvis)
+pyttsx3>=2.90                    # reserva offline (voz do Windows)
+
+# Hotkey global (funciona com o jogo em foco)
+pynput>=1.7
+
+# Captura de tela
+Pillow>=10.0
+
+# Empacotamento
+pyinstaller>=6.0
+
+# Reprodução do áudio pelo Windows Media Player (sem abrir janela)
+pywin32>=306; sys_platform == "win32"

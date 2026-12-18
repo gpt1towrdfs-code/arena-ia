@@ -1,0 +1,90 @@
+name: Assistente de Voz - Setup.exe
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "AssistenteVoz-Windows/**"
+      - ".github/workflows/assistentevoz-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: AssistenteVoz-Windows
+
+jobs:
+  testes:
+    name: Testes da lógica
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependências mínimas
+        run: pip install numpy requests
+      - name: Rodar os testes
+        run: python -m unittest discover -s tests -v
+
+  build:
+    name: Gerar o Setup.exe
+    needs: testes
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Baixar ADB (platform-tools)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile pt.zip
+          Expand-Archive pt.zip -DestinationPath pt
+          New-Item -ItemType Directory -Force -Path adb | Out-Null
+          Copy-Item pt/platform-tools/* adb -Recurse -Force
+
+      - name: Preparar os módulos do AudioBridge (voz para o celular)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path audiobridge | Out-Null
+          Copy-Item ..\AudioBridge-Windows\engine.py audiobridge\engine.py -Force
+          Copy-Item ..\AudioBridge-Windows\audio_sources.py audiobridge\audio_sources.py -Force
+
+      - name: Gerar AssistenteVoz.exe
+        run: pyinstaller --noconsole --onefile --name AssistenteVoz app.py --add-data "audiobridge;audiobridge" --hidden-import pyttsx3 --hidden-import speech_recognition --hidden-import edge_tts --hidden-import pynput.keyboard --hidden-import win32com.client --collect-submodules assistant
+
+      - name: Instalar Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Gerar Setup.exe
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" AssistenteVoz.iss'
+
+      - name: Enviar artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: SetupAssistenteVoz
+          path: AssistenteVoz-Windows/installer/*.exe
+
+      - name: Publicar release com link de download
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "assistentedevoz-v3"
+          $file = Get-ChildItem installer -Filter *.exe | Select-Object -First 1
+          gh release view $tag --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $file.FullName --clobber --repo "${{ github.repository }}"
+          } else {
+            gh release create $tag $file.FullName --repo "${{ github.repository }}" --title "assistente de voz v3" --notes "## Assistente de Voz v3 (Janvis)`n`nAtualizacao do Assistente de Voz com:`n`n- **Chave de API de IA** (OpenAI, Groq, OpenRouter, Gemini ou qualquer endpoint compativel com OpenAI) para o assistente entender os comandos com precisao.`n- **Palavra de ativacao `Jarvis`**: diga `Jarvis, abrir arena` e ele responde `Sim senhor, estou abrindo o aplicativo Arena.` e abre o programa.`n- **Voz do Jarvis** (Edge TTS - pt-BR-AntonioNeural), com alternativa offline (SAPI do Windows) e voz da OpenAI.`n- **Indicador no topo da tela**: pop-up sempre visivel mostrando o estado (ouvindo / processando / executando / falando).`n- **Hotkey global** (padrao Ctrl+Alt+J) que funciona mesmo com o jogo em foco.`n- **Ferramentas**: abrir app, abrir site, abrir pasta, media, volume, captura de tela, timer, responder e encerrar app.`n- **AudioBridge**: manda a voz do Jarvis para o celular (fone de ouvido) enquanto joga."
+          }
