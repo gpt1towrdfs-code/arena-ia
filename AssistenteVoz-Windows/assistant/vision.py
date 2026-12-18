@@ -117,14 +117,93 @@ MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP = 0x0008, 0x0010
 KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x0002, 0x0004
 INPUT_KEYBOARD, INPUT_MOUSE = 1, 0
 
+# Calibração captura -> mouse (DPI/zoom do Windows)
+_CALIBRACAO = {"escala_x": 1.0, "escala_y": 1.0, "desloc_x": 0.0, "desloc_y": 0.0}
+DURACAO_MOVIMENTO_MOUSE = 0.35
 
-def clicar(x: int, y: int, botao: str = "esquerdo", vezes: int = 1) -> bool:
-    """Move o mouse e clica."""
+# Bloqueio global (mute total / Alt+M): impede mouse, clique, digitação e teclas.
+_BLOQUEADO = {"ativo": False}
+
+
+def set_bloqueado(ativo: bool) -> None:
+    """Liga/desliga o bloqueio das ações de mouse e teclado."""
+    _BLOQUEADO["ativo"] = bool(ativo)
+
+
+def bloqueado() -> bool:
+    return bool(_BLOQUEADO["ativo"])
+
+
+def calibrar_tela(escala_x: float = 1.0, escala_y: float = 1.0,
+                  desloc_x: float = 0.0, desloc_y: float = 0.0) -> None:
+    """Ajusta o mapeamento entre a captura de tela e o mouse (DPI/zoom)."""
+    _CALIBRACAO.update({"escala_x": float(escala_x) or 1.0, "escala_y": float(escala_y) or 1.0,
+                        "desloc_x": float(desloc_x), "desloc_y": float(desloc_y)})
+
+
+def mapear_para_tela(x: float, y: float) -> Tuple[int, int]:
+    """Converte um ponto da captura para o espaço de coordenadas do mouse."""
+    escala_x = _CALIBRACAO["escala_x"]
+    escala_y = _CALIBRACAO["escala_y"]
+    return (int(x * escala_x + _CALIBRACAO["desloc_x"]),
+            int(y * escala_y + _CALIBRACAO["desloc_y"]))
+
+
+def _ease_out_quad(t: float) -> float:
+    return 1 - (1 - t) * (1 - t)
+
+
+def mover_mouse(x: int, y: int, duracao: float = DURACAO_MOVIMENTO_MOUSE) -> bool:
+    """Move o mouse de forma suave até o destino (como o app original)."""
+    if bloqueado():
+        return False
     user32 = _user32()
     if user32 is None:
         return False
     try:
-        user32.SetCursorPos(int(x), int(y))
+        inicio = time.monotonic()
+        try:
+            x_atual, y_atual = user32.GetCursorPos(0) if False else (0, 0)
+        except Exception:
+            x_atual, y_atual = 0, 0
+        try:
+            class _PONTO(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+            ponto = _PONTO()
+            user32.GetCursorPos(ctypes.byref(ponto))
+            x_atual, y_atual = ponto.x, ponto.y
+        except Exception:
+            pass
+        duracao = max(0.05, float(duracao))
+        while True:
+            agora = time.monotonic()
+            t = min(1.0, (agora - inicio) / duracao)
+            fator = _ease_out_quad(t)
+            user32.SetCursorPos(int(x_atual + (x - x_atual) * fator),
+                                int(y_atual + (y - y_atual) * fator))
+            if t >= 1.0:
+                break
+            time.sleep(0.015)
+        return True
+    except Exception:
+        return False
+
+
+def digitar_texto(texto: str) -> bool:
+    """Digita um texto (usando envio de caracteres Unicode)."""
+
+
+def clicar(x: int, y: int, botao: str = "esquerdo", vezes: int = 1) -> bool:
+    """Move o mouse (suave) até o ponto e clica."""
+    if bloqueado():
+        return False
+    user32 = _user32()
+    if user32 is None:
+        return False
+    try:
+        x_mouse, y_mouse = mapear_para_tela(x, y)
+        if not mover_mouse(x_mouse, y_mouse):
+            user32.SetCursorPos(x_mouse, y_mouse)
         time.sleep(0.05)
         if botao == "direito":
             baixo, alto = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
@@ -142,6 +221,8 @@ def clicar(x: int, y: int, botao: str = "esquerdo", vezes: int = 1) -> bool:
 
 def digitar_texto(texto: str) -> bool:
     """Digita um texto (usando envio de caracteres Unicode)."""
+    if bloqueado():
+        return False
     user32 = _user32()
     if user32 is None or not texto:
         return False
@@ -161,11 +242,14 @@ def digitar_texto(texto: str) -> bool:
 
 
 def apertar_tecla(tecla: str = "enter") -> bool:
-    """Aperta uma tecla especial (enter, tab, esc)."""
+    """Aperta uma tecla especial (enter, tab, esc, win...)."""
+    if bloqueado():
+        return False
     user32 = _user32()
     if user32 is None:
         return False
-    teclas = {"enter": 0x0D, "tab": 0x09, "esc": 0x1B, "space": 0x20, "backspace": 0x08}
+    teclas = {"enter": 0x0D, "tab": 0x09, "esc": 0x1B, "space": 0x20, "backspace": 0x08,
+              "win": 0x5B, "windows": 0x5B, "del": 0x2E}
     vk = teclas.get((tecla or "").lower())
     if vk is None:
         return False

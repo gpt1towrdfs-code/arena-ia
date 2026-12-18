@@ -11,7 +11,7 @@ from typing import Any, Dict, Optional
 from .utils import normalize, strip_fillers, tokenize
 
 VERBO_ABRIR = (
-    r"abrir|abre|aberta|abrindo|iniciar|inicia|iniciando|executar|executa|executando|"
+    r"abrir|abre|abra|aberta|abrindo|iniciar|inicia|iniciando|executar|executa|executando|"
     r"rodar|roda|rodando|lancar|lanca|lancando|launch|acessar|acessa|acessando|"
     r"entrar|entra|entrando|ir|vai|vou"
 )
@@ -113,6 +113,45 @@ RE_LISTAR = re.compile(
     re.IGNORECASE,
 )
 
+RE_CONFIGURACOES = re.compile(
+    r"(?:abrir|abre|mostrar|me\s+mostra)\s+(?:as\s+)?(?:configura[cç][oõ]es|settings|"
+    r"ajustes|painel\s+de\s+controle)",
+    re.IGNORECASE,
+)
+
+RE_ATUALIZAR_INDICE = re.compile(
+    r"(?:atualizar|atualize|reindexar|reindexe)\s+(?:o\s+)?(?:[ií]ndice(?:\s+de\s+programas)?)",
+    re.IGNORECASE,
+)
+
+RE_TRANSCRITAR = re.compile(
+    r"(?:transcrever|transcreve|ler\s+a\s+tela|leia\s+a\s+tela|texto\s+da\s+tela)",
+    re.IGNORECASE,
+)
+
+RE_EXTRAIR = re.compile(
+    r"(?:extrair|extraia|descompactar|descompacta)\s*(?:tudo|os\s+arquivos|arquivos|o\s+arquivo|"
+    r"a\s+pasta)?",
+    re.IGNORECASE,
+)
+
+RE_CRIAR_ATALHO = re.compile(
+    r"(?:criar|crie|fazer|faz)\s+(?:um\s+)?atalho\s+(?:para\s+(?:o\s+|a\s+)?(?P<alvo>[^,.]+))?",
+    re.IGNORECASE,
+)
+
+RE_MOVER_MOUSE = re.compile(
+    r"(?:mover|mova|move)\s+(?:o\s+)?mouse\s+(?:para|ate|até)\s+(?P<alvo>.+)",
+    re.IGNORECASE,
+)
+
+RE_MUTE = re.compile(
+    r"(?:silenciar\s+(?:o\s+)?(?:jarvis|assistente)|mudar\s+(?:o\s+)?jarvis|"
+    r"desligar\s+(?:o\s+)?(?:jarvis|assistente)|pausar\s+(?:o\s+)?(?:jarvis|assistente)|"
+    r"mutar|modo\s+mudo)",
+    re.IGNORECASE,
+)
+
 #_frase de tempo (usada para separar "daqui 2 horas" do resto do comando)
 RE_TEMPO = re.compile(
     r"(?:daqui|em|depois\s+de|dentro\s+de)\s+"
@@ -155,11 +194,16 @@ SITES = {
 
 
 def _tidy_target(target: str) -> str:
-    """Limpa o alvo: remove artigos, conectivos e pontuação final."""
+    """Limpa o alvo: remove artigos, conectivos e pontuação final.
+
+    "aplicativo da lixeira" vira "lixeira" (o resto fica para a busca difusa).
+    """
     target = (target or "").strip()
-    target = re.sub(r"\s+(?:no|na|nos|nas|do|da|dos|das)\s+.*$", "", target, flags=re.IGNORECASE)
-    target = re.sub(r"^(?:o|a|os|as|um|uma|meu|minha|app|programa|aplicativo)\s+", "", target,
-                    flags=re.IGNORECASE)
+    target = re.sub(r"^(?:o|a|os|as|um|uma|meu|minha)?\s*"
+                    r"(?:aplicativo|programa|app|software|jogo|atalho)\s+"
+                    r"(?:de|do|da|d[oa]s)\s+", "", target, flags=re.IGNORECASE)
+    target = re.sub(r"\s+(?:no|na|nos|nas)\s+.*$", "", target, flags=re.IGNORECASE)
+    target = re.sub(r"^(?:o|a|os|as|um|uma|meu|minha)\s+", "", target, flags=re.IGNORECASE)
     return target.strip(" ,.!?\"'")
 
 
@@ -214,6 +258,18 @@ def parse(transcript: str, config=None) -> Optional[Dict[str, Any]]:
     raw = (transcript or "").strip()
     if not raw:
         return None
+
+    # O mute é verificado no texto original: "silenciar o jarvis" contém a
+    # palavra de ativação, que seria removida logo abaixo.
+    if RE_MUTE.search(raw):
+        return {
+            "ferramenta": "alternar_mute",
+            "argumentos": {},
+            "anuncio": "Vou silenciar o assistente",
+            "resposta": "Sim senhor, me silenciei. Aperte Alt+M para me chamar de volta.",
+            "confianca": 0.9,
+            "origem": "regras",
+        }
 
     texto = strip_fillers(raw, extra=(config.wake_words if config else ()))
     texto = re.sub(r"^[\s,.:;-]+|[\s,.:;-]+$", "", texto)
@@ -273,6 +329,72 @@ def parse(transcript: str, config=None) -> Optional[Dict[str, Any]]:
             "anuncio": fala,
             "resposta": "Sim senhor.",
             "confianca": 0.8,
+            "origem": "regras",
+        }
+
+    # --- configurações / índice / OCR / extração ------------------------
+    if RE_CONFIGURACOES.search(texto):
+        return {
+            "ferramenta": "abrir_configuracoes",
+            "argumentos": {},
+            "anuncio": "Vou abrir as configurações do Windows",
+            "resposta": "Sim senhor, abrindo as configurações.",
+            "confianca": 0.9,
+            "origem": "regras",
+        }
+
+    if RE_ATUALIZAR_INDICE.search(texto):
+        return {
+            "ferramenta": "atualizar_indice",
+            "argumentos": {},
+            "anuncio": "Vou atualizar o índice de programas",
+            "resposta": "Sim senhor, índice atualizado.",
+            "confianca": 0.9,
+            "origem": "regras",
+        }
+
+    if RE_TRANSCRITAR.search(texto):
+        return {
+            "ferramenta": "transcrever_tela",
+            "argumentos": {},
+            "anuncio": "Vou ler o texto da tela",
+            "resposta": "Sim senhor.",
+            "confianca": 0.85,
+            "origem": "regras",
+        }
+
+    m = RE_EXTRAIR.search(texto)
+    if m:
+        return {
+            "ferramenta": "extrair_arquivos",
+            "argumentos": {"todos": "true"},
+            "anuncio": "Vou extrair os arquivos compactados",
+            "resposta": "Sim senhor.",
+            "confianca": 0.8,
+            "origem": "regras",
+        }
+
+    m = RE_MOVER_MOUSE.search(texto)
+    if m:
+        alvo = _tidy_target(m.group("alvo"))
+        return {
+            "ferramenta": "mover_mouse",
+            "argumentos": {"alvo": alvo},
+            "anuncio": f"Vou mover o mouse até {alvo}",
+            "resposta": f"Sim senhor, movi o mouse até {alvo}.",
+            "confianca": 0.85,
+            "origem": "regras",
+        }
+
+    m = RE_CRIAR_ATALHO.search(texto)
+    if m:
+        alvo = _tidy_target(m.groupdict().get("alvo") or "")
+        return {
+            "ferramenta": "criar_atalho_windows",
+            "argumentos": {"nome": alvo},
+            "anuncio": f"Vou criar o atalho{(' de ' + alvo) if alvo else ''}",
+            "resposta": "Sim senhor, atalho criado.",
+            "confianca": 0.85,
             "origem": "regras",
         }
 

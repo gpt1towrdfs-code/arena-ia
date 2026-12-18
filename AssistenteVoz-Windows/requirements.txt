@@ -24,6 +24,9 @@ pytesseract>=0.3.10              # OCR (precisa do Tesseract instalado)
 # Captura de tela
 Pillow>=10.0
 
+# Extrair arquivos compactados (.7z) quando o JARVIS manda extrair
+py7zr>=0.21
+
 # Empacotamento
 pyinstaller>=6.0
 

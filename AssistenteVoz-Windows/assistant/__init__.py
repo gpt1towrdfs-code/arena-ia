@@ -13,5 +13,6 @@ Módulos:
     core     ciclo de vida: palavra de ativação -> comando -> ferramenta -> fala
 """
 
-__version__ = "3.0.0"
-__all__ = ["config", "utils", "mic", "stt", "rules", "llm", "tts", "tools", "overlay", "core"]
+__version__ = "5.0.0"
+__all__ = ["config", "utils", "mic", "stt", "rules", "llm", "tts", "tools", "overlay",
+           "core", "accounts", "reminders", "notify", "vision", "index", "hotkey"]

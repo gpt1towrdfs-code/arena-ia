@@ -237,12 +237,13 @@ class ToolRegistry:
     """Catálogo de ferramentas: descrição (para a IA) + execução."""
 
     def __init__(self, config, speaker=None, logger: Optional[Callable[[str], None]] = None,
-                 contas=None, lembretes=None, contexto=None):
+                 contas=None, lembretes=None, contexto=None, indice=None):
         self.config = config
         self.speaker = speaker
         self.log = logger or (lambda msg: None)
         self.contas = contas
         self.lembretes = lembretes
+        self.indice = indice
         self.contexto = contexto if contexto is not None else {}
         self._timers: List[threading.Timer] = []
         self._tools: Dict[str, Dict[str, Any]] = {}
@@ -412,6 +413,65 @@ class ToolRegistry:
             {"nome": "Nome do atalho"},
             self._executar_atalho,
         )
+        self.registrar(
+            "abrir_programa",
+            "Abrir programa",
+            "Abre um programa instalado: procura o ícone na tela, move o mouse até ele e "
+            "dá duplo clique (se não achar, usa a busca do Menu Iniciar).",
+            {"nome": "Nome do programa (como o usuário falou)"},
+            self._abrir_programa,
+        )
+        self.registrar(
+            "criar_atalho_windows",
+            "Criar atalho",
+            "Cria um atalho (.lnk) de um programa na Área de Trabalho.",
+            {"nome": "Nome do programa"},
+            self._criar_atalho_windows,
+        )
+        self.registrar(
+            "abrir_configuracoes",
+            "Abrir configurações",
+            "Abre as Configurações do Windows (ou o painel de controle).",
+            {},
+            self._abrir_configuracoes,
+        )
+        self.registrar(
+            "atualizar_indice",
+            "Atualizar índice",
+            "Atualiza a lista de programas e arquivos do computador (atalhos do Menu Iniciar, "
+            "Área de Trabalho, Downloads e Documentos).",
+            {},
+            self._atualizar_indice,
+        )
+        self.registrar(
+            "transcrever_tela",
+            "Transcrever tela",
+            "Lê o texto que está na tela (OCR), copia para a área de transferência e fala.",
+            {},
+            self._transcrever_tela,
+        )
+        self.registrar(
+            "extrair_arquivos",
+            "Extrair arquivos",
+            "Extrai os arquivos compactados (.zip, .7z) de uma pasta.",
+            {"pasta": "Pasta (opcional)", "todos": "true/false para extrair todos"},
+            self._extrair_arquivos,
+        )
+        self.registrar(
+            "mover_mouse",
+            "Mover mouse",
+            "Move o mouse até um elemento da tela (ou para uma posição).",
+            {"alvo": "Nome do elemento na tela"},
+            self._mover_mouse,
+        )
+        self.registrar(
+            "alternar_mute",
+            "Silenciar assistente",
+            "Silencia o assistente: para de captar voz e de executar qualquer ação "
+            "(o atalho Alt+M faz o mesmo).",
+            {},
+            self._alternar_mute,
+        )
 
     # ------------------------------------------------------------ execução
     def executar(self, id_: str, argumentos: Dict[str, Any]) -> ToolResult:
@@ -436,6 +496,12 @@ class ToolRegistry:
             return self._abrir_app({"alvo": str(atalho.get("alvo") or alvo)})
         if atalho and str(atalho.get("tipo")) not in ("abrir_app", "app"):
             return self._executar_atalho({"nome": alvo})
+
+        # Índice de programas: "abra o Roblox" acha o programa instalado
+        if self.indice is not None:
+            achado = self.indice.achar_programa(alvo)
+            if achado:
+                return self._abrir_programa({"nome": achado["nome"]})
 
         info = resolver_app(alvo, self.config)
         tipo = info["tipo"]
@@ -750,6 +816,162 @@ class ToolRegistry:
         return ToolResult(True, f"Sim senhor, estou abrindo a conversa com "
                                 f"{notificacao.remetente} no "
                                 f"{info_servico(notificacao.servico)['label']}.")
+
+    # ------------------------------------------------- programas e índice
+    def _abrir_programa(self, args: Dict[str, Any]) -> ToolResult:
+        """Abre um programa: acha o ícone na tela, move o mouse e dá duplo clique.
+
+        Se o ícone não estiver visível, usa a busca do Menu Iniciar (como o
+        app original) e clica no primeiro resultado.
+        """
+        nome = str(args.get("nome") or args.get("alvo") or args.get("programa") or "").strip()
+        if not nome:
+            return ToolResult(False, "Não disse qual programa abrir.")
+        from . import vision
+
+        achado = self.indice.achar_programa(nome) if self.indice is not None else None
+        if achado:
+            # 1) tenta achar o ícone visível (UIA -> OCR) e clicar com o mouse
+            ponto = vision.achar_ui(achado["nome"]) or vision.achar_texto(achado["nome"])
+            if ponto:
+                vision.clicar(ponto["x"], ponto["y"], vezes=2)
+                self.contexto["ultimo_icone"] = achado["nome"]
+                return ToolResult(True, f"Sim senhor, abri o {achado['nome']}.",
+                                  fala=f"Sim senhor, abri o {achado['nome']}.")
+            # 2) senão abre o atalho encontrado
+            try:
+                abrir_alvo("exe", achado["caminho"])
+                return ToolResult(True, f"Sim senhor, abri o {achado['nome']}.")
+            except Exception:
+                pass
+
+        # 3) último recurso: busca do Menu Iniciar (tecla Windows + digita + Enter)
+        try:
+            vision.apertar_tecla("win")
+            time.sleep(0.6)
+            vision.digitar_texto(nome)
+            time.sleep(1.2)
+            vision.apertar_tecla("enter")
+            return ToolResult(True, f"Sim senhor, abri o {nome} pela busca do Menu Iniciar.")
+        except Exception as exc:
+            return ToolResult(False, f"Não consegui abrir {nome}: {exc}")
+
+    def _criar_atalho_windows(self, args: Dict[str, Any]) -> ToolResult:
+        nome = str(args.get("nome") or args.get("alvo") or args.get("programa") or "").strip()
+        if not nome:
+            return ToolResult(False, "Não disse qual programa criar o atalho.")
+        achado = self.indice.achar_programa(nome) if self.indice is not None else None
+        destino = None
+        if achado:
+            destino = achado["caminho"]
+        else:
+            from .tools import resolver_app  # atalho já resolve
+            info = resolver_app(nome, self.config)
+            destino = info.get("alvo") if info.get("tipo") in ("exe", "lnk") else None
+        if not destino or not os.path.exists(destino):
+            return ToolResult(False, f"Não encontrei o programa {nome} para criar o atalho.")
+        area = os.path.join(os.path.expanduser("~"), "Desktop")
+        caminho = os.path.join(area, f"{os.path.splitext(os.path.basename(destino))[0]}.lnk")
+        try:
+            import win32com.client
+            shell = win32com.client.Dispatch("WScript.Shell")
+            atalho = shell.CreateShortCut(caminho)
+            atalho.Targetpath = destino
+            atalho.WorkingDirectory = os.path.dirname(destino)
+            atalho.save()
+            return ToolResult(True, f"Sim senhor, criei o atalho {os.path.basename(caminho)} "
+                                    f"na área de trabalho.")
+        except Exception as exc:
+            return ToolResult(False, f"Não consegui criar o atalho: {exc}")
+
+    def _abrir_configuracoes(self, args: Dict[str, Any]) -> ToolResult:
+        try:
+            if os.name == "nt":
+                os.startfile("ms-settings:")  # type: ignore[attr-defined]
+                return ToolResult(True, "Sim senhor, abrindo as configurações do Windows.")
+            subprocess.Popen(["gnome-control-center"])
+            return ToolResult(True, "Sim senhor, abrindo as configurações.")
+        except Exception as exc:
+            return ToolResult(False, f"Não consegui abrir as configurações: {exc}")
+
+    def _atualizar_indice(self, args: Dict[str, Any]) -> ToolResult:
+        if self.indice is None:
+            return ToolResult(False, "O índice não está disponível.")
+        total = self.indice.atualizar(em_segundo_plano=False)
+        return ToolResult(True, f"Sim senhor, índice atualizado: {total} programas "
+                                f"encontrados.")
+
+    def _transcrever_tela(self, args: Dict[str, Any]) -> ToolResult:
+        from . import vision
+        tela = vision.capturar_tela()
+        if tela is None:
+            return ToolResult(False, "Não consegui capturar a tela.")
+        pytesseract = vision._configurar_ocr()
+        if pytesseract is None:
+            return ToolResult(False, "O OCR (Tesseract) não está instalado.")
+        try:
+            texto = pytesseract.image_to_string(tela, lang="por+eng").strip()
+        except Exception:
+            texto = pytesseract.image_to_string(tela).strip()
+        if not texto:
+            return ToolResult(False, "Não encontrei texto na tela.")
+        try:  # copia para a area de transferencia
+            import subprocess as _sp
+            _sp.run(["clip"], input=texto.encode("utf-16-le"), capture_output=True, check=False)
+        except Exception:
+            pass
+        self.contexto["ultima_transcricao"] = texto
+        return ToolResult(True, f"Transcrevi a tela: {texto[:160]}",
+                          fala=f"Transcrevi a tela. O texto começa com: {texto[:120]}")
+
+    def _extrair_arquivos(self, args: Dict[str, Any]) -> ToolResult:
+        pasta = str(args.get("pasta") or "").strip()
+        if not pasta:
+            pasta = str(self.contexto.get("ultima_pasta") or
+                        os.path.join(os.path.expanduser("~"), "Downloads"))
+        if not os.path.isdir(pasta):
+            return ToolResult(False, f"Não encontrei a pasta {pasta}.")
+        compactados = [os.path.join(pasta, f) for f in sorted(os.listdir(pasta))
+                       if f.lower().endswith((".zip", ".7z", ".rar"))]
+        if not compactados:
+            return ToolResult(False, f"Não há arquivos compactados em {pasta}.")
+        extraidos = []
+        for arquivo in compactados:
+            destino = os.path.join(pasta, os.path.splitext(os.path.basename(arquivo))[0])
+            try:
+                if arquivo.lower().endswith(".zip"):
+                    import zipfile
+                    with zipfile.ZipFile(arquivo) as zip_:
+                        zip_.extractall(destino)
+                else:
+                    import py7zr
+                    with py7zr.SevenZipFile(arquivo, "r") as sete:
+                        sete.extractall(destino)
+                extraidos.append(os.path.basename(arquivo))
+            except Exception as exc:
+                self.log(f"Erro ao extrair {arquivo}: {exc}")
+        if not extraidos:
+            return ToolResult(False, "Não consegui extrair os arquivos.")
+        return ToolResult(True, f"Sim senhor, extraí {len(extraidos)} arquivo(s) em {pasta}.")
+
+    def _alternar_mute(self, args: Dict[str, Any]) -> ToolResult:
+        callback = self.contexto.get("alternar_mute")
+        if not callable(callback):
+            return ToolResult(False, "Não consegui me silenciar.")
+        callback()
+        return ToolResult(True, "Sim senhor, me silenciei. Aperte Alt+M para me chamar de volta.")
+
+    def _mover_mouse(self, args: Dict[str, Any]) -> ToolResult:
+        alvo = str(args.get("alvo") or args.get("nome") or "").strip()
+        if not alvo:
+            return ToolResult(False, "Não disse para onde mover o mouse.")
+        from . import vision
+        achado = vision.procurar_elemento(alvo)
+        if not achado:
+            return ToolResult(False, f"Não encontrei '{alvo}' na tela.")
+        x, y = vision.mapear_para_tela(achado["x"], achado["y"])
+        vision.mover_mouse(x, y)
+        return ToolResult(True, f"Sim senhor, movi o mouse até {alvo}.")
 
     # ------------------------------------------------------------- atalhos
     def _executar_atalho(self, args: Dict[str, Any]) -> ToolResult:

@@ -393,5 +393,207 @@ class TestVisao(unittest.TestCase):
         self.assertIn("ocr", capacidades)
 
 
+class TestIndice(unittest.TestCase):
+    """Índice de programas/arquivos e a busca difusa (como o app original)."""
+
+    def test_norm_busca(self):
+        from assistant.index import norm_busca
+        self.assertEqual(norm_busca("jogo.7z"), norm_busca("jogo 7z"))
+        self.assertEqual(norm_busca("JOGO-7Z"), norm_busca("jogo 7z"))
+
+    def test_melhor_chave_exata(self):
+        from assistant.index import melhor_chave
+        dicionario = {"Lixeira": "C:/x.lnk", "Roblox Player": "C:/y.lnk"}
+        self.assertEqual(melhor_chave("lixeira", dicionario), "Lixeira")
+
+    def test_melhor_chave_com_prefixo(self):
+        from assistant.index import melhor_chave
+        dicionario = {"Lixeira": "C:/x.lnk", "Roblox Player": "C:/y.lnk"}
+        self.assertEqual(melhor_chave("aplicativo da lixeira", dicionario), "Lixeira")
+
+    def test_melhor_chave_difusa(self):
+        from assistant.index import melhor_chave
+        dicionario = {"YouTube": "C:/y.lnk", "Roblox Player": "C:/r.lnk"}
+        self.assertEqual(melhor_chave("you tube", dicionario), "YouTube")
+        self.assertEqual(melhor_chave("roblox", dicionario), "Roblox Player")
+
+    def test_indice_persiste(self):
+        from assistant.index import Indice
+        with tempfile.TemporaryDirectory() as pasta:
+            original = index_mod_pasta(pasta)
+            try:
+                indice = Indice()
+                indice.programas = {"Teste": "C:/teste.lnk"}
+                indice.salvar()
+                outro = Indice()
+                self.assertEqual(outro.achar_programa("teste")["nome"], "Teste")
+            finally:
+                original()
+
+
+def index_mod_pasta(pasta):
+    """Redireciona a pasta do índice para um diretório temporário."""
+    import assistant.index as index_mod
+    original = index_mod.pasta_dados
+
+    def _novo():
+        os.makedirs(pasta, exist_ok=True)
+        return pasta
+
+    index_mod.pasta_dados = _novo
+    return lambda: setattr(index_mod, "pasta_dados", original)
+
+
+class TestRegrasDoOriginal(unittest.TestCase):
+    """Comandos que já existiam no app original (v2)."""
+
+    def _parse(self, texto):
+        return rules.parse(texto, Config(path=os.path.join(tempfile.gettempdir(),
+                                                           "cfg_teste_inexistente.json")))
+
+    def test_abrir_programa(self):
+        r = self._parse("abra o roblox")
+        self.assertEqual(r["ferramenta"], "abrir_app")
+        self.assertEqual(r["argumentos"]["alvo"], "roblox")
+
+    def test_aplicativo_da_lixeira(self):
+        r = self._parse("abrir aplicativo da lixeira")
+        self.assertEqual(r["argumentos"]["alvo"], "lixeira")
+
+    def test_criar_atalho(self):
+        r = self._parse("criar atalho para o chrome")
+        self.assertEqual(r["ferramenta"], "criar_atalho_windows")
+        self.assertEqual(r["argumentos"]["nome"], "chrome")
+
+    def test_configuracoes(self):
+        self.assertEqual(self._parse("abrir configurações")["ferramenta"], "abrir_configuracoes")
+
+    def test_atualizar_indice(self):
+        self.assertEqual(self._parse("atualizar índice")["ferramenta"], "atualizar_indice")
+
+    def test_transcrever(self):
+        self.assertEqual(self._parse("transcrever a tela")["ferramenta"], "transcrever_tela")
+
+    def test_extrair(self):
+        self.assertEqual(self._parse("extrair tudo")["ferramenta"], "extrair_arquivos")
+
+    def test_mover_mouse(self):
+        r = self._parse("mover o mouse para o botao salvar")
+        self.assertEqual(r["ferramenta"], "mover_mouse")
+
+    def test_mute(self):
+        r = self._parse("silenciar o jarvis")
+        self.assertEqual(r["ferramenta"], "alternar_mute")
+
+
+class TestYouTubePorEmail(unittest.TestCase):
+    """Conectar o YouTube usando o e-mail usado nele."""
+
+    def test_identificador_email_detectado(self):
+        from assistant.notify import MonitorYouTube
+        cfg = Config(path=os.path.join(tempfile.gettempdir(), "cfg_yt.json"))
+        monitor = MonitorYouTube(cfg, {"servico": "youtube",
+                                       "identificador": "joao@gmail.com", "monitor": True})
+        self.assertTrue(monitor._eh_email())
+
+    def test_identificador_canal(self):
+        from assistant.notify import MonitorYouTube
+        cfg = Config(path=os.path.join(tempfile.gettempdir(), "cfg_yt.json"))
+        monitor = MonitorYouTube(cfg, {"servico": "youtube",
+                                       "identificador": "@canal", "monitor": True})
+        self.assertFalse(monitor._eh_email())
+
+    def test_usa_senha_da_conta_gmail(self):
+        from assistant.notify import MonitorYouTube
+        cfg = Config(path=os.path.join(tempfile.gettempdir(), "cfg_yt.json"))
+        cfg.set("accounts", [{"servico": "gmail", "identificador": "joao@gmail.com",
+                              "senha": "abcd", "monitor": True}])
+        monitor = MonitorYouTube(cfg, {"servico": "youtube",
+                                       "identificador": "joao@gmail.com", "monitor": True})
+        self.assertEqual(monitor._credenciais_gmail(), ("joao@gmail.com", "abcd"))
+
+    def test_extrai_canal_e_remetente(self):
+        from assistant.notify import _extrair_canal_youtube, _extrair_remetente_youtube
+        assunto = 'New comment on "Meu Video"'
+        corpo = "Joao Silva commented on Meu Video: legal!"
+        self.assertEqual(_extrair_canal_youtube(assunto, corpo), "Meu Video")
+        self.assertEqual(_extrair_remetente_youtube(assunto, corpo), "Joao Silva")
+
+    def test_resposta_ao_comentario(self):
+        from assistant.notify import _extrair_remetente_youtube
+        assunto = "Replied to your comment on Musica"
+        corpo = "Maria replied to your comment: obrigado"
+        self.assertEqual(_extrair_remetente_youtube(assunto, corpo), "Maria")
+
+
+class TestMuteTotal(unittest.TestCase):
+    """Alt+M: mute total (como no app original)."""
+
+    def _assistente(self):
+        cfg = Config(path=os.path.join(tempfile.mkdtemp(), "cfg.json"))
+        from assistant.core import Assistente
+        return Assistente(cfg)
+
+    def test_alternar_mute(self):
+        from assistant import vision
+        assistente = self._assistente()
+        self.assertFalse(assistente.mutado)
+        assistente._alternar_mute()
+        self.assertTrue(assistente.mutado)
+        self.assertTrue(vision.bloqueado())
+        assistente._alternar_mute()
+        self.assertFalse(assistente.mutado)
+        self.assertFalse(vision.bloqueado())
+
+    def test_mute_bloqueia_mouse_e_teclado(self):
+        from assistant import vision
+        assistente = self._assistente()
+        assistente._alternar_mute()
+        self.assertFalse(vision.clicar(10, 10))
+        self.assertFalse(vision.digitar_texto("teste"))
+        self.assertFalse(vision.apertar_tecla("enter"))
+        self.assertFalse(vision.mover_mouse(50, 50))
+
+    def test_mute_impede_execucao(self):
+        assistente = self._assistente()
+        chamadas = []
+        assistente.ferramentas.registrar(
+            "comando_de_teste", "Teste", "Teste", {},
+            lambda args: chamadas.append(args))
+        assistente._alternar_mute()
+        assistente._executar_comando("jarvis, comando de teste")
+        self.assertEqual(chamadas, [])
+
+
+class TestVarrerIndice(unittest.TestCase):
+    """A varredura de programas/arquivos funciona mesmo em Windows."""
+
+    def test_varre_atalhos_e_arquivos(self):
+        import assistant.index as index_mod
+        from assistant.index import Indice
+
+        with tempfile.TemporaryDirectory() as pasta:
+            menu = os.path.join(pasta, "Menu")
+            os.makedirs(os.path.join(menu, "Jogos"))
+            atalho = os.path.join(menu, "Jogos", "Roblox.lnk")
+            open(atalho, "w").close()
+            downloads = os.path.join(pasta, "Downloads")
+            os.makedirs(downloads)
+            open(os.path.join(downloads, "jogo.7z"), "w").close()
+
+            original = index_mod.PASTAS_PROGRAMAS, index_mod.PASTAS_ARQUIVOS
+            index_mod.PASTAS_PROGRAMAS = ((menu, True),)
+            index_mod.PASTAS_ARQUIVOS = (downloads,)
+            try:
+                indice = Indice()
+                indice.atualizar(em_segundo_plano=False)
+                self.assertIn("Roblox", indice.programas)
+                self.assertIn("jogo.7z", indice.arquivos)
+                self.assertEqual(indice.achar_programa("roblox")["nome"], "Roblox")
+                self.assertEqual(indice.achar_arquivo("jogo 7z")["nome"], "jogo.7z")
+            finally:
+                index_mod.PASTAS_PROGRAMAS, index_mod.PASTAS_ARQUIVOS = original
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

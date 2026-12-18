@@ -90,11 +90,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "assistentedevoz-v4"
+          $tag = "assistentedevoz-v5"
           $file = Get-ChildItem installer -Filter *.exe | Select-Object -First 1
           gh release view $tag --repo "${{ github.repository }}" *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $file.FullName --clobber --repo "${{ github.repository }}"
           } else {
-            gh release create $tag $file.FullName --repo "${{ github.repository }}" --title "assistente de voz v4" --notes "## Assistente de Voz v4 (Janvis)`n`nAtualizacao que junta as funcionalidades do app original com as novas:`n`n### Funcionalidades do app original`n- **Pasta `modelos`**: prints recortados da tela viram comandos de voz (firefox.png -> 'duplo clique no firefox').`n- **OCR (Tesseract, ja vem instalado)**: encontra o texto na tela e clica em menus e botoes.`n- **Clique por voz**: 'clicar em salvar', 'duplo clique na lixeira', 'clique direito no icone'.`n- **Digitar**: 'Jarvis, digitar meu nome'.`n- Atalhos de voz, no computador e entre jogos.`n`n### Novidades`n- **Chave de API de IA** (OpenAI, Groq, OpenRouter, Gemini ou compativel) para entender os comandos com precisao.`n- **Palavra de ativacao `Jarvis`**: 'Jarvis, abrir arena' -> 'Sim senhor, estou abrindo o aplicativo Arena.'`n- **Voz do Jarvis** (Edge TTS pt-BR-AntonioNeural), com OpenAI TTS e SAPI do Windows como reserva.`n- **Pop-up so quando voce chama**: o indicador do topo da tela aparece quando o Jarvis e acionado (hotkey, palavra de ativacao, recado) e some sozinho depois.`n- **Contas**: cadastre Gmail, WhatsApp, Instagram, TikTok, YouTube e qualquer outro.`n- **Recados**: o Jarvis avisa quem mandou mensagem, em que canal foi, e pergunta se voce quer responder ou deixar um lembrete.`n- **Lembretes**: 'daqui 2 horas me lembra de falar com a Maria' - o Jarvis avisa na hora.`n- **Hotkey global** (padrao Ctrl+Alt+J) que funciona com o jogo em foco.`n- **AudioBridge**: manda a voz do Jarvis para o celular (fone) enquanto joga."
+            gh release create $tag $file.FullName --repo "${{ github.repository }}" --title "assistente de voz v5" --notes-file NOTAS_RELEASE.md
           }

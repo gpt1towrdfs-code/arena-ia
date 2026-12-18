@@ -5,11 +5,16 @@ Telas:
   Inteligência — chave de API da IA (para o assistente ficar preciso), voz
   Ferramentas  — o que o Jarvis sabe fazer
   Atalhos      — aplicativos e sites que ele abre pelo nome
+  Programas    — índice de programas e arquivos do computador
+  Contas       — contas do Gmail, WhatsApp, Instagram, TikTok, YouTube...
+  Notificações — recados recebidos e lembretes de resposta
   Registros    — histórico de tudo que foi falado e executado
 
 Executável: python app.py
 """
 import os
+import queue
+import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -49,6 +54,9 @@ class App(tk.Tk):
         self.config = Config()
         self._logs: list = []
         self._closing = False
+        # Fila para ações que precisam rodar na thread principal do Tk
+        # (o Tk não aceita ser chamado de outras threads).
+        self._fila_ui: "queue.Queue[str]" = queue.Queue()
 
         self.assistente = Assistente(self.config, logger=self._log)
         self.overlay = StatusOverlay(self, posicao="topo-centro")
@@ -102,6 +110,7 @@ class App(tk.Tk):
         self._tab_inteligencia()
         self._tab_ferramentas()
         self._tab_atalhos()
+        self._tab_programas()
         self._tab_contas()
         self._tab_notificacoes()
         self._tab_registros()
@@ -314,6 +323,78 @@ class App(tk.Tk):
         ttk.Button(formulario, text="Adicionar", command=self._adicionar_atalho).pack(side="left", padx=6)
         ttk.Button(formulario, text="Remover", command=self._remover_atalho).pack(side="left")
 
+    # -- Programas (índice do computador) --------------------------------
+    def _tab_programas(self) -> None:
+        """Índice de programas e arquivos (como o painel do app original)."""
+        aba = ttk.Frame(self.notebook)
+        self.notebook.add(aba, text="Programas")
+        barra = ttk.Frame(aba)
+        barra.pack(fill="x", padx=18, pady=(18, 6))
+        ttk.Label(barra, text="Programas e arquivos instalados no computador",
+                  anchor="w").pack(side="left")
+        ttk.Button(barra, text="Atualizar índice",
+                   command=self._atualizar_indice_ui).pack(side="right")
+        self.lbl_indice = ttk.Label(barra, text="", anchor="w")
+        self.lbl_indice.pack(side="left", padx=10)
+
+        colunas = ("tipo", "nome", "caminho")
+        self.tree_programas = ttk.Treeview(aba, columns=colunas, show="headings", height=16)
+        self.tree_programas.heading("tipo", text="Tipo")
+        self.tree_programas.heading("nome", text="Nome")
+        self.tree_programas.heading("caminho", text="Caminho")
+        self.tree_programas.column("tipo", width=90, anchor="center")
+        self.tree_programas.column("nome", width=260, anchor="w")
+        self.tree_programas.column("caminho", width=520, anchor="w")
+        self.tree_programas.pack(fill="both", expand=True, padx=18, pady=6)
+
+        rodape = ttk.Frame(aba)
+        rodape.pack(fill="x", padx=18, pady=(4, 14))
+        ttk.Label(rodape, text="Dica: fale “Jarvis, abra o <programa>” — o assistente "
+                               "acha o ícone na tela e clica.").pack(side="left")
+        ttk.Button(rodape, text="Abrir o selecionado",
+                   command=self._abrir_programo_ui).pack(side="right")
+
+    def _preencher_programas(self) -> None:
+        for item in self.tree_programas.get_children():
+            self.tree_programas.delete(item)
+        indice = self.assistente.indice if self.assistente else None
+        if indice is None:
+            return
+        for nome, caminho in sorted(indice.programas.items())[:400]:
+            self.tree_programas.insert("", "end", values=("Programa", nome, caminho))
+        for nome, caminho in sorted(indice.arquivos.items())[:200]:
+            self.tree_programas.insert("", "end", values=("Arquivo", nome, caminho))
+        total = len(indice.programas) + len(indice.arquivos)
+        self.lbl_indice.configure(text=f"{len(indice.programas)} programas, "
+                                       f"{len(indice.arquivos)} arquivos")
+
+    def _atualizar_indice_ui(self) -> None:
+        indice = self.assistente.indice if self.assistente else None
+        if indice is None:
+            return
+        self._log("Atualizando o índice de programas...")
+
+        def _tarefa():
+            indice.atualizar(em_segundo_plano=False)
+            self._fila_ui.put("__atualizar_programas__")
+
+        threading.Thread(target=_tarefa, daemon=True).start()
+
+    def _abrir_programo_ui(self) -> None:
+        selecao = self.tree_programas.selection()
+        if not selecao:
+            return
+        valores = self.tree_programas.item(selecao[0], "values")
+        nome, caminho = valores[1], valores[2]
+        try:
+            if os.name == "nt":
+                os.startfile(caminho)  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(["xdg-open", caminho])
+            self._log(f"Abrindo {nome}.")
+        except Exception as exc:
+            messagebox.showerror("Programas", f"Não consegui abrir {nome}: {exc}")
+
     # -- Contas ----------------------------------------------------------
     def _tab_contas(self) -> None:
         """Cadastro das contas do usuário e dos contatos."""
@@ -347,8 +428,8 @@ class App(tk.Tk):
         self.lbl_ident_dica = ttk.Label(formulario, text="", anchor="w")
         self.lbl_ident_dica.grid(row=2, column=1, sticky="w", padx=6)
 
-        ttk.Label(formulario, text="Senha (só o Gmail usa):").grid(row=3, column=0, sticky="w",
-                                                                   padx=10, pady=5)
+        ttk.Label(formulario, text="Senha de app (Gmail / YouTube por e-mail):").grid(
+            row=3, column=0, sticky="w", padx=10, pady=5)
         self.ent_senha = ttk.Entry(formulario, width=38, show="•")
         self.ent_senha.grid(row=3, column=1, sticky="w", padx=6)
 
@@ -396,10 +477,22 @@ class App(tk.Tk):
                   anchor="w", wraplength=880).pack(fill="x", padx=18, pady=(6, 14))
 
     def _servico_mudou(self) -> None:
+        """Atualiza a dica do campo conforme o serviço escolhido."""
         indice = self.cmb_servico.current()
         lista = servicos_disponiveis()
-        if 0 <= indice < len(lista):
-            self.lbl_ident_dica.config(text=f"Ex.: {lista[indice]['identificador']}")
+        if not (0 <= indice < len(lista)):
+            return
+        dados = lista[indice]
+        self.lbl_ident_dica.configure(text=f"Ex.: {dados['identificador']}")
+        if dados["id"] == "youtube":
+            self.lbl_ident_dica.configure(
+                text="Coloque o e-mail usado na conta do YouTube (para avisos de "
+                     "comentários) ou o @canal (para vídeos novos).")
+        elif dados["id"] == "gmail":
+            self.lbl_ident_dica.configure(
+                text="Seu e-mail do Gmail. A senha abaixo é a senha de app.")
+        elif dados["id"] == "whatsapp":
+            self.lbl_ident_dica.configure(text="Ex.: +55 11 99999-8888")
 
     def _salvar_conta(self) -> None:
         lista = servicos_disponiveis()
@@ -426,6 +519,9 @@ class App(tk.Tk):
         self.config.save()
         self._preencher_contas()
         self._log(f"Conta {lista[indice]['label']} salva.")
+        if servico == "youtube" and "@" in identificador:
+            self._log("YouTube conectado pelo e-mail: o Jarvis vai avisar de novos "
+                      "comentários, respostas e inscritos.")
 
     def _remover_conta(self) -> None:
         selecao = self.tree_contas.selection()
@@ -828,6 +924,10 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------ logs
     def _log(self, texto: str) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            # Chamado de thread de fundo: enfileira para a thread principal.
+            self._fila_ui.put(texto)
+            return
         self._logs.append(texto)
         if len(self._logs) > 500:
             self._logs = self._logs[-500:]
@@ -885,6 +985,16 @@ class App(tk.Tk):
     def _poll(self) -> None:
         if self._closing:
             return
+        # Logs e ações enfileirados pelas threads de fundo
+        while True:
+            try:
+                item = self._fila_ui.get_nowait()
+            except queue.Empty:
+                break
+            if item == "__atualizar_programas__":
+                self._preencher_programas()
+            else:
+                self._log(item)
         for evento in self.assistente.drenar():
             tipo = evento.get("tipo")
             if tipo == "estado":
@@ -910,6 +1020,8 @@ class App(tk.Tk):
                 self._log(f"⏰ {evento.get('dados', {}).get('texto', '')}")
             elif tipo == "log":
                 self._log(evento.get("texto", ""))
+            elif tipo == "indice":
+                self._preencher_programas()
         if str(self.config.get("overlay_mode") or "ao_ativar") == "sempre":
             self.overlay.set_visible(True)
         self.overlay.refresh()

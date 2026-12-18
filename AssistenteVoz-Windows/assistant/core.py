@@ -32,6 +32,8 @@ import numpy as np
 from . import llm, rules
 from .accounts import RegistroContas
 from .config import Config
+from .hotkey import HotkeyGlobal
+from .index import Indice
 from .mic import FRAME_MS, SAMPLE_RATE, Microfone, VoiceActivity
 from .notify import MonitorMensagens, Notificacao
 from .reminders import LojaLembretes, descrever_quando, parse_quando
@@ -77,14 +79,18 @@ class Assistente:
         self.falante = Speaker(config)
         self.contas = RegistroContas(config)
         self.lembretes = LojaLembretes(config)
+        self.indice = Indice(config, logger=self.log)
         self.contexto: Dict[str, Any] = {}
+        self.contexto["alternar_mute"] = self._alternar_mute
         self.ferramentas = ToolRegistry(config, speaker=self.falante, logger=self.log,
                                        contas=self.contas, lembretes=self.lembretes,
-                                       contexto=self.contexto)
+                                       contexto=self.contexto, indice=self.indice)
         self.mic = Microfone()
         self.vad = VoiceActivity()
         self.monitores = MonitorMensagens(config, self.contas, self._ao_receber_mensagem,
                                           logger=self.log)
+        self.hotkey_mute = HotkeyGlobal("alt+m", self._alternar_mute)
+        self.mutado = False
 
         self._thread: Optional[threading.Thread] = None
         self._thread_lembretes: Optional[threading.Thread] = None
@@ -159,10 +165,41 @@ class Assistente:
                                                   name="AssistenteVoz-Lembretes", daemon=True)
         self._thread_lembretes.start()
         self.monitores.iniciar()
+        self.indice.iniciar_em_segundo_plano()
+        if self.hotkey_mute.start():
+            self._emitir("log", texto="Mute total: Alt+M (para e retoma o assistente).")
         self._set_estado("ouvindo", "Jarvis pronto")
         self._emitir("log", texto=f"Escuta contínua ligada (STT: {self.transcritor.active_name}).")
         self._iniciar_audiobridge()
         return True
+
+    # --------------------------------------------------------------- mute
+    def _alternar_mute(self) -> None:
+        """Alt+M: silencia o assistente por completo (como o app original).
+
+        Interrompe captura, interpretação, mouse, clique, digitação e execução,
+        mas o app continua rodando em segundo plano.
+        """
+        self.mutado = not self.mutado
+        from . import vision
+        vision.set_bloqueado(self.mutado)
+        if self.mutado:
+            self._set_estado("idle", "Jarvis silenciado (Alt+M)")
+            self._emitir("log", texto="Assistente silenciado: não capta voz nem executa nada.")
+        else:
+            self._set_estado("ouvindo", "Jarvis pronto")
+            self._emitir("log", texto="Assistente reativado.")
+
+    def _atualizar_indice(self) -> None:
+        """Atualiza o índice de programas em segundo plano e avisa a interface."""
+        def _tarefa():
+            self.indice.atualizar(em_segundo_plano=False)
+            self._emitir("indice", dados={"programas": len(self.indice.programas),
+                                          "arquivos": len(self.indice.arquivos)})
+            self._emitir("log", texto=f"Índice atualizado: {len(self.indice.programas)} "
+                                      f"programas encontrados.")
+
+        threading.Thread(target=_tarefa, name="AssistenteVoz-Indice", daemon=True).start()
 
     def parar(self) -> None:
         """Desliga a escuta contínua."""
@@ -174,6 +211,12 @@ class Assistente:
         self.mic.fechar()
         self.monitores.parar()
         self._parar_audiobridge()
+        try:
+            self.hotkey_mute.stop()
+        except Exception:
+            pass
+        from . import vision
+        vision.set_bloqueado(False)
         self._set_estado("idle", "Assistente parado")
 
     def ouvir_agora(self) -> bool:
@@ -214,6 +257,13 @@ class Assistente:
         ultima_transcricao = 0.0
 
         while not self._parar.is_set():
+            if self.mutado:
+                # Mute total (Alt+M): descarta o áudio capturado, sem interpretar nada.
+                bloco = self.mic.ler(timeout=0.1)
+                buffer = []
+                acordado = False
+                time.sleep(0.05)
+                continue
             if self._ouvindo.is_set():
                 self._ouvindo.clear()
                 self._fluxo_pushtotalk()
@@ -334,6 +384,8 @@ class Assistente:
         texto = (texto or "").strip()
         if not texto:
             return
+        if self.mutado:
+            return  # com o mute (Alt+M) nada é capturado nem executado
         with self._lock:
             pendencia = self._pendencia
         if pendencia is not None:
@@ -349,6 +401,9 @@ class Assistente:
         texto = (texto or "").strip()
         if not texto:
             self._set_estado("ouvindo", "Não ouvi o comando.")
+            return
+        if self.mutado:
+            self._emitir("log", texto="Ignorado: assistente silenciado (Alt+M).")
             return
 
         self._set_estado("processando", "Jarvis entendendo...")

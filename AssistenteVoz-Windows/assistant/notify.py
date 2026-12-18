@@ -204,13 +204,74 @@ class MonitorGmail(MonitorBase):
 # --------------------------------------------------------------------------
 # YouTube (RSS do canal)
 # --------------------------------------------------------------------------
+REMETENTES_YOUTUBE = (
+    "youtube-noreply@google.com",
+    "noreply@youtube.com",
+    "no-reply@youtube.com",
+)
+
+RE_COMENTARIO_YOUTUBE = re.compile(
+    r"(?:novo\s+coment[aá]rio|new\s+comment|comentou\s+no\s+seu\s+v[ií]deo)", re.IGNORECASE)
+RE_RESPOSTA_YOUTUBE = re.compile(
+    r"(?:respondeu\s+(?:o\s+)?seu\s+coment[aá]rio|replied\s+to\s+your\s+comment)", re.IGNORECASE)
+RE_INSCRITO_YOUTUBE = re.compile(
+    r"(?:novo\s+inscrito|new\s+subscriber)", re.IGNORECASE)
+
+
+def _extrair_canal_youtube(assunto: str, corpo: str) -> str:
+    """Tenta descobrir o nome do canal a partir do assunto/corpo do e-mail."""
+    texto = f"{assunto} {corpo}"
+    achado = re.search(r"[Cc]omment on [\"“]?(.+?)[\"”]?\s+by", texto)
+    if achado:
+        return achado.group(1).strip()
+    achado = re.search(r"[Cc]oment on [\"“]?(.+?)[\"”]?$", assunto.strip())
+    if achado:
+        return achado.group(1).strip()
+    achado = re.search(r"[\"“]([^\"”]{2,60})[\"”]", assunto)
+    if achado:
+        return achado.group(1).strip()
+    achado = re.search(r"(?:canal|channel)\s+[\"“]?(.+?)[\"”]?\s*(?:publicou|posted|$)", texto,
+                       re.IGNORECASE)
+    if achado:
+        return achado.group(1).strip()
+    return "YouTube"
+
+
+def _extrair_remetente_youtube(assunto: str, corpo: str) -> str:
+    """Nome de quem comentou (vem dentro do corpo do e-mail do YouTube)."""
+    for padrao in (r"([\w\.\- ]{2,60})\s+commented on",
+                   r"([\w\.\- ]{2,60})\s+replied to your comment",
+                   r"([\w\.\- ]{2,60})\s+subscribed to your channel",
+                   r"[\"“]([^\"”]{2,60})[\"”]\s+comentou",
+                   r"[\"“]([^\"”]{2,60})[\"”]\s+respondeu"):
+        achado = re.search(padrao, corpo, re.IGNORECASE)
+        if achado:
+            return achado.group(1).strip()
+    achado = re.search(r"^From:\s*(.+)$", corpo, re.MULTILINE | re.IGNORECASE)
+    if achado:
+        return achado.group(1).strip()
+    return "VocêTube"
+
+
 class MonitorYouTube(MonitorBase):
-    """Avisa quando o canal cadastrado publica um vídeo novo."""
+    """Avisa quando o canal cadastrado publica um vídeo novo.
+
+    Quando o identificador cadastrado é um **e-mail** (o e-mail usado na
+    conta do YouTube), o monitor passa a avisar pelas **notificações que o
+    YouTube envia para esse e-mail**: novos comentários, respostas aos seus
+    comentários e novos inscritos. Nesse caso ele lê a caixa do Gmail
+    cadastrada (mesmo e-mail) e filtra as mensagens do YouTube.
+    """
 
     nome = "youtube"
 
     def ativo(self) -> bool:
         return bool(self.conta.get("monitor") and self.conta.get("identificador"))
+
+    def _eh_email(self) -> bool:
+        """O identificador cadastrado é o e-mail usado na conta do YouTube?"""
+        valor = str(self.conta.get("identificador") or "").strip()
+        return "@" in valor and "." in valor.split("@")[-1]
 
     def _channel_id(self) -> str:
         valor = str(self.conta.get("identificador") or "").strip()
@@ -231,6 +292,137 @@ class MonitorYouTube(MonitorBase):
         return ""
 
     def verificar(self) -> List[Notificacao]:
+        if self._eh_email():
+            return self._verificar_por_email()
+        return self._verificar_por_canal()
+
+    # -- YouTube conectado pelo e-mail usado na conta --------------------
+    def _credenciais_gmail(self):
+        """Procura a conta Gmail cadastrada com o mesmo e-mail (e a senha)."""
+        email = str(self.conta.get("identificador") or "").strip().lower()
+        senha = str(self.conta.get("senha") or "").strip()
+        if senha:
+            return email, senha
+        try:
+            for conta in (self.config.get("accounts") or []):
+                if not isinstance(conta, dict):
+                    continue
+                if str(conta.get("servico", "")).lower() != "gmail":
+                    continue
+                ident = str(conta.get("identificador") or "").strip().lower()
+                if ident == email and conta.get("senha"):
+                    return ident, str(conta.get("senha"))
+        except Exception:
+            pass
+        return email, ""
+
+    def _verificar_por_email(self) -> List[Notificacao]:
+        """Lê a caixa do Gmail e avisa sobre as notificações do YouTube."""
+        usuario, senha = self._credenciais_gmail()
+        if not usuario or not senha:
+            return []
+        try:
+            import imaplib
+            caixa = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+            caixa.login(usuario, senha)
+            caixa.select("INBOX")
+        except Exception:
+            return []
+        try:
+            extra = dict(self.conta.get("extra") or {})
+            vistos = set(extra.get("vistos_youtube") or [])
+            ultimo_uid = int(extra.get("ultimo_uid_youtube") or 0)
+            criterios = []
+            for remetente in REMETENTES_YOUTUBE:
+                criterios.append(("FROM", remetente))
+            ids: List[str] = []
+            for chave, valor in criterios:
+                try:
+                    status, dados = caixa.search(None, chave, f'"{valor}"')
+                except Exception:
+                    continue
+                if status != "OK" or not dados or not dados[0]:
+                    continue
+                for uid in dados[0].split():
+                    texto = uid.decode() if isinstance(uid, bytes) else str(uid)
+                    if texto.isdigit() and texto not in ids:
+                        ids.append(texto)
+            ids.sort(key=int)
+            notificacoes: List[Notificacao] = []
+            for uid in ids:
+                if int(uid) <= ultimo_uid:
+                    continue
+                item = self._ler_email_youtube(caixa, uid)
+                if item:
+                    chave_id = item.get("chave") or ""
+                    if chave_id and chave_id in vistos:
+                        continue
+                    vistos.add(chave_id)
+                    notificacoes.append(item["notificacao"])
+                ultimo_uid = max(ultimo_uid, int(uid))
+            if notificacoes or ultimo_uid:
+                extra["vistos_youtube"] = list(vistos)[-50:]
+                extra["ultimo_uid_youtube"] = ultimo_uid
+                self.conta["extra"] = extra
+            return notificacoes
+        finally:
+            try:
+                caixa.logout()
+            except Exception:
+                pass
+
+    def _ler_email_youtube(self, caixa, uid: str):
+        try:
+            status, dados = caixa.fetch(uid, "(BODY.PEEK[TEXT]<0.3000>)")
+            if status != "OK" or not dados:
+                return None
+            bruto = b""
+            for parte in dados:
+                if isinstance(parte, tuple) and len(parte) > 1:
+                    bruto += parte[1]
+            if not bruto:
+                return None
+            mensagem = email.message_from_bytes(bruto)
+            assunto = self._decodificar(mensagem.get("Subject", "")) or ""
+            corpo = ""
+            if mensagem.is_multipart():
+                for parte in mensagem.walk():
+                    if parte.get_content_type() == "text/plain":
+                        corpo = parte.get_payload(decode=True).decode(
+                            parte.get_content_charset() or "utf-8", "ignore")
+                        break
+            else:
+                try:
+                    corpo = mensagem.get_payload(decode=True).decode(
+                        mensagem.get_content_charset() or "utf-8", "ignore")
+                except Exception:
+                    corpo = str(mensagem.get_payload())
+            corpo = re.sub(r"\s+", " ", corpo or "").strip()
+            if not (assunto or corpo):
+                return None
+            tipo = "notificação do YouTube"
+            if RE_RESPOSTA_YOUTUBE.search(assunto):
+                tipo = "resposta ao seu comentário"
+            elif RE_COMENTARIO_YOUTUBE.search(assunto):
+                tipo = "novo comentário"
+            elif RE_INSCRITO_YOUTUBE.search(assunto):
+                tipo = "novo inscrito"
+            canal = _extrair_canal_youtube(assunto, corpo)
+            remetente = _extrair_remetente_youtube(assunto, corpo)
+            texto = f"{tipo}: {assunto}".strip()
+            link = "https://www.youtube.com/feed/subscriptions"
+            achado = re.search(r"https?://[^\s\"'<>]*youtube\.com[^\s\"'<>]*", corpo)
+            if achado:
+                link = achado.group(0)
+            notificacao = Notificacao("youtube", f"{remetente} ({canal})", texto,
+                                      identificador=str(self.conta.get("identificador") or ""),
+                                      origem="YouTube", link=link)
+            return {"chave": f"{uid}:{assunto[:80]}", "notificacao": notificacao}
+        except Exception:
+            return None
+
+    # -- YouTube conectado pelo canal (RSS) -------------------------------
+    def _verificar_por_canal(self) -> List[Notificacao]:
         canal = self._channel_id()
         if not canal:
             return []
@@ -415,7 +607,12 @@ class MonitorMensagens:
             if servico == "gmail":
                 self._monitores.append(MonitorGmail(self.config, conta))
             elif servico == "youtube":
-                self._monitores.append(MonitorYouTube(self.config, conta))
+                monitor = MonitorYouTube(self.config, conta)
+                if monitor._eh_email():
+                    self.log("YouTube conectado pelo e-mail "
+                             f"{conta.get('identificador')} — monitorando comentários "
+                             "e respostas.")
+                self._monitores.append(monitor)
         self._monitores.append(MonitorPasta(self.config))
         self._monitores.append(MonitorWebhook(self.config))
 
