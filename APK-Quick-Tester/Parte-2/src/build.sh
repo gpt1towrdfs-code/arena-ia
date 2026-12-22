@@ -39,7 +39,7 @@ RES=""
 [ -f app_res.o ] && RES="app_res.o"
 "$CC" $CFLAGS -o "../APK Quick Tester.exe" \
     main.o apk_core.o miniz.o $RES \
-    -lcomctl32 -lshell32 -lole32 -luuid -lgdi32 -luser32 -lcomdlg32 -lwindowscodecs -ldxgi
+    -lcomctl32 -lshell32 -lole32 -luuid -lgdi32 -luser32 -lcomdlg32 -lwindowscodecs -ldxgi -lwininet
 
 echo "==> limpando objetos"
 rm -f main.o apk_core.o miniz.o app_res.o

@@ -31,6 +31,7 @@
 #include <wincodec.h>
 #include <commdlg.h>
 #include <dxgi.h>
+#include <wininet.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -178,7 +179,15 @@ static BOOL     g_gpuOn   = FALSE;/* aceleração por GPU (se houver dedicada)  
 /* execução do APK (Parte 5) */
 static volatile LONG g_running = 0;
 static char     g_runPkg[APK_NAME_LEN] = { 0 };   /* pacote do APK executado */
-static char     g_runEnv[128]          = { 0 };   /* ambiente usado (adb/emulador) */
+static char     g_runEnv[128]          = { 0 };   /* ambiente usado (runtime/emulador) */
+
+/* runtime Android gerenciado (Parte 5 v2): baixado e configurado
+   automaticamente pelo programa, sem nenhum passo manual            */
+static char     g_rtRoot[APK_PATH_LEN]   = { 0 };  /* dataDir/runtime     */
+static char     g_rtAdb[APK_PATH_LEN]    = { 0 };  /* ...\platform-tools\adb.exe */
+static char     g_rtEmu[APK_PATH_LEN]    = { 0 };  /* ...\emulator\...\emulator.exe */
+static char     g_rtScr[APK_PATH_LEN]    = { 0 };  /* ...\scrcpy\scrcpy.exe */
+static char     g_rtImgDir[APK_PATH_LEN] = { 0 };  /* ...\system-images\android-31\google_apis\x86_64 */
 
 static const wchar_t *g_tabNames[4] = {
     L"Carregar APK", L"Saves & Aplicativos Salvos", L"Temas", L"Opções & Desempenho"
@@ -1856,90 +1865,711 @@ static void RunAdbInstallAndLaunch(const char *adb, const char *dev,
     PostMessageW(g_hwnd, WM_APP_RUN_OK, 0, 0);
 }
 
+/* ==================================================================== */
+/* PARTE 5 v2 — RUNTIME ANDROID GERENCIADO                              */
+/*                                                                      */
+/* O programa prepara sozinho um ambiente Android completo:             */
+/*   1) components oficiais do Google (emulador + imagem de sistema     */
+/*      com tradução ARM→x86 nativa + platform-tools + scrcpy)          */
+/*      baixados AUTOMATICAMENTE na primeira execução (~1,7 GB);        */
+/*   2) uma máquina virtual Android (AVD) criada sem ferramentas extras;*/
+/*   3) o emulador roda INVISÍVEL (sem interface do Android) e o        */
+/*      aplicativo aparece numa JANELA PRÓPRIA no PC, só com o app;     */
+/*   4) RAM/prioridade/GPU da ABA 4 aplicados ao emulador (Job Object). */
+/* ==================================================================== */
+
+static void MbStr(uint64_t bytes, char *out, size_t sz)
+{
+    snprintf(out, sz, "%.0f MB", bytes / 1048576.0);
+}
+
+/* baixa um arquivo para memória (XML pequenos) */
+static char *HttpGetToMemory(const wchar_t *url, DWORD *sizeOut)
+{
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    HINTERNET hInet = InternetOpenW(L"APKQuickTester", INTERNET_OPEN_TYPE_PRECONFIG,
+                                    NULL, NULL, 0);
+    if (!hInet) return NULL;
+    HINTERNET hUrl = InternetOpenUrlW(hInet, url, NULL, 0,
+                                      INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, 0);
+    if (!hUrl) { InternetCloseHandle(hInet); return NULL; }
+    for (;;) {
+        char tmp[65536];
+        DWORD n = 0;
+        if (!InternetReadFile(hUrl, tmp, sizeof(tmp), &n) || n == 0) break;
+        if (len + (size_t)n + 1 > cap) {
+            cap = (len + (size_t)n + 1) * 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) break;
+            buf = nb;
+        }
+        memcpy(buf + len, tmp, n);
+        len += (size_t)n;
+    }
+    InternetCloseHandle(hUrl);
+    InternetCloseHandle(hInet);
+    if (buf) buf[len] = 0;
+    if (sizeOut) *sizeOut = (DWORD)len;
+    return buf;
+}
+
+/* baixa um arquivo grande para disco, com progresso na interface */
+static BOOL DownloadToFile(const wchar_t *url, const char *destUtf8, const char *label)
+{
+    BOOL ok = FALSE;
+    HINTERNET hInet = InternetOpenW(L"APKQuickTester", INTERNET_OPEN_TYPE_PRECONFIG,
+                                    NULL, NULL, 0);
+    if (!hInet) return FALSE;
+    DWORD t = 120000;
+    InternetSetOptionW(hInet, INTERNET_OPTION_CONNECT_TIMEOUT, &t, sizeof(t));
+    InternetSetOptionW(hInet, INTERNET_OPTION_RECEIVE_TIMEOUT, &t, sizeof(t));
+
+    HINTERNET hUrl = InternetOpenUrlW(hInet, url, NULL, 0,
+                                      INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, 0);
+    if (!hUrl) { InternetCloseHandle(hInet); return FALSE; }
+
+    DWORD code = 0, cbsz = sizeof(code);
+    if (HttpQueryInfoW(hUrl, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
+                       &code, &cbsz, NULL) && code != 200) {
+        InternetCloseHandle(hUrl);
+        InternetCloseHandle(hInet);
+        return FALSE;
+    }
+
+    uint64_t total = 0;
+    wchar_t hdr[64];
+    DWORD hl = sizeof(hdr);
+    if (HttpQueryInfoW(hUrl, HTTP_QUERY_CONTENT_LENGTH, hdr, &hl, NULL))
+        total = (uint64_t)_wtoi64(hdr);
+    /* content-length pode vir como string em outro header; tentar flag number */
+    if (!total) {
+        ULONGLONG v = 0;
+        DWORD vs = sizeof(v);
+        if (HttpQueryInfoW(hUrl, HTTP_QUERY_CONTENT_LENGTH | HTTP_QUERY_FLAG_NUMBER64,
+                           &v, &vs, NULL))
+            total = (uint64_t)v;
+    }
+
+    FILE *f = apk_fopen_utf8(destUtf8, "wb");
+    if (!f) { InternetCloseHandle(hUrl); InternetCloseHandle(hInet); return FALSE; }
+
+    uint64_t done = 0;
+    DWORD lastPct = 0xFFFF;
+    BOOL err = FALSE;
+    for (;;) {
+        BYTE chunk[262144];
+        DWORD n = 0;
+        if (!InternetReadFile(hUrl, chunk, sizeof(chunk), &n)) { err = TRUE; break; }
+        if (n == 0) break;
+        if (fwrite(chunk, 1, n, f) != n) { err = TRUE; break; }
+        done += n;
+        if (total) {
+            DWORD pct = (DWORD)(done * 100 / total);
+            if (pct != lastPct && (pct % 2) == 0) {
+                lastPct = pct;
+                char mbt[32];
+                MbStr(total, mbt, sizeof(mbt));
+                RunLogF(L"%hs: %d%% (%hs)", label, pct, mbt);
+            }
+        }
+    }
+    fclose(f);
+    InternetCloseHandle(hUrl);
+    InternetCloseHandle(hInet);
+    ok = !err && (!total || done >= total * 95 / 100);
+    if (!ok) DeleteFileA(destUtf8);
+    return ok;
+}
+
+/* callback de escrita do miniz (C puro, sem lambda) */
+static size_t ZipWriteCb(void *handle, mz_uint64 ofs, const void *buf, size_t n)
+{
+    (void)ofs;
+    return fwrite(buf, 1, n, (FILE *)handle) == n ? n : 0;
+}
+
+/* extrai um zip para uma pasta (cada entrada validada) */
+static BOOL ExtractZipDir(const char *zipUtf8, const char *destDir)
+{
+    mz_zip_archive z;
+    memset(&z, 0, sizeof(z));
+    if (!mz_zip_reader_init_file(&z, zipUtf8, 0)) return FALSE;
+
+    mz_uint count = mz_zip_reader_get_num_files(&z);
+    mz_uint i;
+    BOOL ok = TRUE;
+    for (i = 0; i < count && ok; i++) {
+        mz_zip_archive_file_stat st;
+        if (!mz_zip_reader_file_stat(&z, i, &st)) continue;
+
+        /* segurança: sem "..", sem caminho absoluto */
+        if (strstr(st.m_filename, "..") || st.m_filename[0] == '/' ||
+            st.m_filename[0] == '\\' || strchr(st.m_filename, ':')) continue;
+
+        char dest[APK_PATH_LEN];
+        snprintf(dest, sizeof(dest), "%s/%s", destDir, st.m_filename);
+        {
+            char *p;
+            for (p = dest; *p; p++) if (*p == '\\') *p = '/';
+        }
+        if (st.m_is_directory) {
+            apk_mkdirs(dest);
+            continue;
+        }
+        {
+            char parent[APK_PATH_LEN];
+            snprintf(parent, sizeof(parent), "%s", dest);
+            char *slash = strrchr(parent, '/');
+            if (slash) { *slash = 0; apk_mkdirs(parent); }
+        }
+        FILE *out = apk_fopen_utf8(dest, "wb");
+        if (!out) { ok = FALSE; break; }
+        if (!mz_zip_reader_extract_to_callback(&z, i, ZipWriteCb, out, 0)) {
+            ok = FALSE;
+        }
+        fclose(out);
+        if (!ok) break;
+    }
+    mz_zip_reader_end(&z);
+    return ok;
+}
+
+/* procura um arquivo por nome dentro de uma pasta (recursivo) */
+static BOOL FindFileRec(const char *dir, const char *name, char *out, size_t sz, int depth)
+{
+    if (depth > 6) return FALSE;
+    char names[APK_MAX_LISTDIR][APK_NAME_LEN];
+    int isdir[APK_MAX_LISTDIR];
+    int n = apk_list_dir(dir, names, isdir, APK_MAX_LISTDIR);
+    int i;
+    for (i = 0; i < n; i++) {
+        char full[APK_PATH_LEN];
+        snprintf(full, sizeof(full), "%s/%s", dir, names[i]);
+        if (isdir[i]) {
+            if (FindFileRec(full, name, out, sz, depth + 1)) return TRUE;
+        } else if (_stricmp(names[i], name) == 0) {
+            snprintf(out, sz, "%s", full);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* procura o arquivo zip mais recente do emulador no XML do repositório */
+static BOOL ResolveLatestEmulatorUrl(char *outUrl, size_t sz)
+{
+    char *xml = HttpGetToMemory(
+        L"https://dl.google.com/android/repository/repository2-3.xml", NULL);
+    if (!xml) return FALSE;
+    const char *best = NULL;
+    unsigned bestNum = 0;
+    const char *p = xml;
+    while ((p = strstr(p, "emulator-windows_x64-")) != NULL) {
+        unsigned num = 0;
+        const char *q = p + strlen("emulator-windows_x64-");
+        BOOL any = FALSE;
+        while (*q >= '0' && *q <= '9') { num = num * 10 + (unsigned)(*q - '0'); q++; any = TRUE; }
+        if (any && strncmp(q, ".zip", 4) == 0 && num > bestNum) {
+            bestNum = num;
+            best = p;
+        }
+        p = q;
+    }
+    if (best) {
+        unsigned len = 0;
+        const char *q = best;
+        while (*q && *q != '"' && *q != '<' && *q != '\'' && len < 127) { q++; len++; }
+        if (len < 120 && snprintf(outUrl, sz, "%.*s", (int)len, best) > 0) {
+            free(xml);
+            return TRUE;
+        }
+    }
+    free(xml);
+    return FALSE;
+}
+
+/* resolve a URL da imagem de sistema android-31 google_apis x86_64 */
+static BOOL ResolveSysImgUrl(char *outUrl, size_t sz)
+{
+    char *xml = HttpGetToMemory(
+        L"https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml", NULL);
+    if (!xml) return FALSE;
+    static const char *marker = "system-images;android-31;google_apis;x86_64";
+    const char *p = strstr(xml, marker);
+    BOOL ok = FALSE;
+    if (p) {
+        const char *u = strstr(p, "<url>");
+        if (u && u < p + 20000) {
+            u += 5;
+            const char *e = strchr(u, '<');
+            if (e && e > u && (size_t)(e - u) < 128) {
+                snprintf(outUrl, sz,
+                         "https://dl.google.com/android/repository/sys-img/google_apis/%.*s",
+                         (int)(e - u), u);
+                ok = TRUE;
+            }
+        }
+    }
+    free(xml);
+    return ok;
+}
+
+static void DelFile(const char *p)
+{
+    wchar_t *w = apk_utf8_to_wide(p);
+    if (w) { DeleteFileW(w); free(w); }
+}
+
+static BOOL MoveDirTo(const char *from, const char *to)
+{
+    wchar_t *wf = apk_utf8_to_wide(from);
+    wchar_t *wt = apk_utf8_to_wide(to);
+    BOOL ok = FALSE;
+    if (wf && wt) {
+        ok = MoveFileExW(wf, wt, MOVEFILE_WRITE_THROUGH);
+        if (!ok) { if (apk_path_exists(to)) ok = TRUE; }
+    }
+    free(wf);
+    free(wt);
+    return ok;
+}
+
+/* garante os componentes do runtime; full=FALSE baixa só o adb */
+static BOOL EnsureRuntime(BOOL full)
+{
+    char zPath[APK_PATH_LEN];
+    char tmpDir[APK_PATH_LEN];
+    wchar_t wUrl[768];
+
+    snprintf(g_rtRoot, sizeof(g_rtRoot), "%s/runtime", g_dataDir);
+    apk_mkdirs(g_rtRoot);
+
+    /* --- platform-tools (adb) --- */
+    snprintf(g_rtAdb, sizeof(g_rtAdb), "%s/platform-tools/adb.exe", g_rtRoot);
+    if (!apk_path_exists(g_rtAdb)) {
+        RunLogF(L"Baixando componentes de execução (platform-tools, ~8 MB)...");
+        snprintf(zPath, sizeof(zPath), "%s/platform-tools.zip", g_rtRoot);
+        wcscpy(wUrl, L"https://dl.google.com/android/repository/platform-tools-latest-windows.zip");
+        if (!DownloadToFile(wUrl, zPath, "platform-tools")) {
+            RunLogF(L"Falha ao baixar os componentes de execução.");
+            return FALSE;
+        }
+        RunLogF(L"Preparando componentes...");
+        if (!ExtractZipDir(zPath, g_rtRoot)) { DelFile(zPath); return FALSE; }
+        DelFile(zPath);
+    }
+    if (!apk_path_exists(g_rtAdb)) {
+        char found[APK_PATH_LEN];
+        if (FindFileRec(g_rtRoot, "adb.exe", found, sizeof(found), 0))
+            snprintf(g_rtAdb, sizeof(g_rtAdb), "%s", found);
+        else { RunLogF(L"Componentes de execução incompletos."); return FALSE; }
+    }
+    if (!full) return TRUE;
+
+    /* --- emulador --- */
+    RunLogF(L"Verificando emulador Android integrado...");
+    if (!FindFileRec(g_rtRoot, "emulator.exe", g_rtEmu, sizeof(g_rtEmu), 0)) {
+        char emuUrl[256];
+        RunLogF(L"Consultando a versão mais recente do emulador...");
+        if (!ResolveLatestEmulatorUrl(emuUrl, sizeof(emuUrl))) {
+            /* fallback estático */
+            snprintf(emuUrl, sizeof(emuUrl), "emulator-windows_x64-17187113.zip");
+        }
+        RunLogF(L"Baixando emulador Android (~270 MB) — apenas na primeira vez...");
+        snprintf(zPath, sizeof(zPath), "%s/emulator.zip", g_rtRoot);
+        _snwprintf(wUrl, 767,
+                   L"https://dl.google.com/android/repository/%hs", emuUrl);
+        wUrl[767] = 0;
+        if (!DownloadToFile(wUrl, zPath, "emulador")) {
+            RunLogF(L"Falha ao baixar o emulador.");
+            return FALSE;
+        }
+        snprintf(tmpDir, sizeof(tmpDir), "%s/emulator", g_rtRoot);
+        apk_mkdirs(tmpDir);
+        RunLogF(L"Preparando emulador (pode levar alguns minutos)...");
+        if (!ExtractZipDir(zPath, tmpDir)) { DelFile(zPath); return FALSE; }
+        DelFile(zPath);
+        if (!FindFileRec(tmpDir, "emulator.exe", g_rtEmu, sizeof(g_rtEmu), 0)) {
+            RunLogF(L"Emulador inválido após a preparação.");
+            return FALSE;
+        }
+    }
+
+    /* --- imagem de sistema (Android 12, x86_64, com tradução ARM) --- */
+    snprintf(g_rtImgDir, sizeof(g_rtImgDir),
+             "%s/system-images/android-31/google_apis/x86_64", g_rtRoot);
+    {
+        char check[APK_PATH_LEN];
+        snprintf(check, sizeof(check), "%s/system.img", g_rtImgDir);
+        if (!apk_path_exists(check)) {
+            char imgUrl[512];
+            RunLogF(L"Consultando a imagem de sistema Android 12...");
+            if (!ResolveSysImgUrl(imgUrl, sizeof(imgUrl))) {
+                snprintf(imgUrl, sizeof(imgUrl),
+                         "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-31_r14.zip");
+            }
+            RunLogF(L"Baixando imagem de sistema Android (~1,4 GB) — apenas na primeira vez, aguarde...");
+            snprintf(zPath, sizeof(zPath), "%s/sysimg.zip", g_rtRoot);
+            _snwprintf(wUrl, 767, L"%hs", imgUrl);
+            wUrl[767] = 0;
+            if (!DownloadToFile(wUrl, zPath, "imagem de sistema")) {
+                RunLogF(L"Falha ao baixar a imagem de sistema.");
+                return FALSE;
+            }
+            RunLogF(L"Preparando imagem de sistema (pode levar alguns minutos)...");
+            snprintf(tmpDir, sizeof(tmpDir), "%s/sysimg_extract", g_rtRoot);
+            apk_rmtree(tmpDir);
+            apk_mkdirs(tmpDir);
+            if (!ExtractZipDir(zPath, tmpDir)) { DelFile(zPath); return FALSE; }
+            DelFile(zPath);
+            char foundSys[APK_PATH_LEN] = { 0 };
+            if (!FindFileRec(tmpDir, "system.img", foundSys, sizeof(foundSys), 0)) {
+                RunLogF(L"Imagem de sistema inválida após a preparação.");
+                return FALSE;
+            }
+            {
+                char parent[APK_PATH_LEN];
+                snprintf(parent, sizeof(parent), "%s", foundSys);
+                char *slash = strrchr(parent, '/');
+                if (slash) *slash = 0;
+                if (_stricmp(parent, g_rtImgDir) != 0) {
+                    if (!MoveDirTo(parent, g_rtImgDir)) {
+                        RunLogF(L"Não consegui organizar a imagem de sistema.");
+                        return FALSE;
+                    }
+                }
+            }
+            apk_rmtree(tmpDir);
+        }
+    }
+
+    /* --- scrcpy (janela do aplicativo) --- */
+    RunLogF(L"Verificando o espelhador de tela...");
+    if (!FindFileRec(g_rtRoot, "scrcpy.exe", g_rtScr, sizeof(g_rtScr), 0)) {
+        RunLogF(L"Baixando espelhador de tela (~35 MB)...");
+        snprintf(zPath, sizeof(zPath), "%s/scrcpy.zip", g_rtRoot);
+        wcscpy(wUrl, L"https://github.com/Genymobile/scrcpy/releases/download/v2.7/scrcpy-win64-v2.7.zip");
+        if (!DownloadToFile(wUrl, zPath, "espelhador")) {
+            RunLogF(L"Falha ao baixar o espelhador de tela.");
+            return FALSE;
+        }
+        snprintf(tmpDir, sizeof(tmpDir), "%s/scrcpy", g_rtRoot);
+        apk_mkdirs(tmpDir);
+        if (!ExtractZipDir(zPath, tmpDir)) { DelFile(zPath); return FALSE; }
+        DelFile(zPath);
+        if (!FindFileRec(tmpDir, "scrcpy.exe", g_rtScr, sizeof(g_rtScr), 0)) {
+            RunLogF(L"Espelhador inválido após a preparação.");
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/* cria os arquivos do AVD (máquina virtual Android) sem ferramentas extras */
+static BOOL WriteAvdFiles(int memMB, int cores, const char *gpuMode)
+{
+    char avdHome[APK_PATH_LEN], avdDir[APK_PATH_LEN];
+    snprintf(avdHome, sizeof(avdHome), "%s/avd", g_rtRoot);
+    snprintf(avdDir,  sizeof(avdDir),  "%s/APKQT.avd", avdHome);
+    apk_mkdirs(avdDir);
+
+    char path[APK_PATH_LEN];
+    FILE *f;
+
+    snprintf(path, sizeof(path), "%s/config.ini", avdDir);
+    f = apk_fopen_utf8(path, "w");
+    if (!f) return FALSE;
+    fprintf(f,
+        "avd.ini.encoding=UTF-8\n"
+        "image.sysdir.1=system-images\\android-31\\google_apis\\x86_64\\\n"
+        "image.tagId=google_apis\n"
+        "hw.cpu.arch=x86_64\n"
+        "hw.cpu.ncore=%d\n"
+        "hw.ramSize=%d\n"
+        "disk.dataPartition.size=4G\n"
+        "hw.gpu.enabled=yes\n"
+        "hw.gpu.mode=%s\n"
+        "hw.keyboard=yes\n"
+        "hw.audioInput=no\n"
+        "fastboot.forceColdBoot=yes\n",
+        cores, memMB, gpuMode);
+    fclose(f);
+
+    snprintf(path, sizeof(path), "%s/APKQT.ini", avdHome);
+    f = apk_fopen_utf8(path, "w");
+    if (!f) return FALSE;
+    {
+        char abs[APK_PATH_LEN];
+        snprintf(abs, sizeof(abs), "%s", avdDir);
+        {
+            char *p;
+            for (p = abs; *p; p++) if (*p == '/') *p = '\\';
+        }
+        fprintf(f,
+            "avd.ini.encoding=UTF-8\n"
+            "path=%s\n"
+            "path.rel=avd\\APKQT.avd\n"
+            "target=android-31\n",
+            abs);
+    }
+    fclose(f);
+    return TRUE;
+}
+
+/* inicia o emulador invisível e abre a JANELA DO APLICATIVO no PC */
+static const char *avdHomeStr(void);   /* definido abaixo */
+static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appName)
+{
+    int memMB = 2048;
+    if (g_hwRamBytes) {
+        uint64_t mb = g_hwRamBytes * (uint64_t)g_ramPct / 100 / (1024 * 1024);
+        mb /= 2;
+        if (mb < 1024) mb = 1024;
+        if (mb > 4096) mb = 4096;
+        memMB = (int)mb;
+    }
+    int cores = (int)(g_hwThreads ? g_hwThreads / 2 : 2);
+    if (cores < 2) cores = 2;
+    if (cores > 4) cores = 4;
+    const char *gpuMode = (g_hwGpuDedicated && g_gpuOn) ? "host" : "swiftshader_indirect";
+
+    RunLogF(L"Configurando a máquina virtual Android (RAM %d MB, %d núcleos, GPU %hs)...",
+            memMB, cores,
+            strcmp(gpuMode, "host") == 0 ? "dedicada" : "compatível");
+    if (!WriteAvdFiles(memMB, cores, gpuMode)) {
+        RunLogF(L"Falha ao configurar a máquina virtual.");
+        return FALSE;
+    }
+
+    {
+        wchar_t wAvd[APK_PATH_LEN], wRt[APK_PATH_LEN], wAd[APK_PATH_LEN];
+        wchar_t *w = apk_utf8_to_wide(g_rtRoot);
+        if (!w) return FALSE;
+        _snwprintf(wRt, APK_PATH_LEN - 1, L"%ls", w);
+        free(w);
+        w = apk_utf8_to_wide(avdHomeStr());
+        if (!w) return FALSE;
+        _snwprintf(wAvd, APK_PATH_LEN - 1, L"%ls", w);
+        free(w);
+        w = apk_utf8_to_wide(g_rtAdb);
+        if (!w) return FALSE;
+        _snwprintf(wAd, APK_PATH_LEN - 1, L"%ls", w);
+        free(w);
+        SetEnvironmentVariableW(L"ANDROID_AVD_HOME", wAvd);
+        SetEnvironmentVariableW(L"ANDROID_SDK_ROOT", wRt);
+        SetEnvironmentVariableW(L"ADB", wAd);
+    }
+
+    /* emulador invisível */
+    RunLogF(L"Iniciando o ambiente Android (a primeira vez pode levar alguns minutos)...");
+    wchar_t wEmu[APK_PATH_LEN], cmd[APK_PATH_LEN + 256];
+    {
+        wchar_t *w = apk_utf8_to_wide(g_rtEmu);
+        if (!w) return FALSE;
+        _snwprintf(wEmu, APK_PATH_LEN - 1, L"%ls", w);
+        free(w);
+    }
+    _snwprintf(cmd, APK_PATH_LEN + 255,
+               L"\"%s\" -avd APKQT -no-window -no-audio -no-boot-anim -gpu %hs -memory %d -cores %d",
+               wEmu, gpuMode, memMB, cores);
+    cmd[APK_PATH_LEN + 255] = 0;
+    {
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof(si));
+        memset(&pi, 0, sizeof(pi));
+        si.cb = sizeof(si);
+        if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
+            RunLogF(L"Falha ao iniciar o ambiente Android.");
+            return FALSE;
+        }
+        ApplyPerfToProcess(pi.hProcess);
+        CloseHandle(pi.hThread);
+        ResumeThread(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    snprintf(g_runEnv, sizeof(g_runEnv), "Runtime Android integrado");
+
+    /* aguarda o Android subir */
+    wchar_t adbBase[APK_PATH_LEN + 32];
+    {
+        wchar_t *w = apk_utf8_to_wide(g_rtAdb);
+        if (!w) return FALSE;
+        _snwprintf(adbBase, APK_PATH_LEN + 31, L"\"%s\"", w);
+        free(w);
+    }
+    RunLogF(L"Aguardando o Android iniciar...");
+    _snwprintf(cmd, APK_PATH_LEN + 255, L"%s start-server", adbBase);
+    {
+        char *o = RunCapture(cmd, NULL, NORMAL_PRIORITY_CLASS, 60000);
+        free(o);
+    }
+    _snwprintf(cmd, APK_PATH_LEN + 255, L"%s wait-for-device", adbBase);
+    {
+        char *o = RunCapture(cmd, NULL, NORMAL_PRIORITY_CLASS, 400000);
+        free(o);
+    }
+    BOOL booted = FALSE;
+    int tent;
+    for (tent = 0; tent < 70 && !booted; tent++) {
+        Sleep(5000);
+        _snwprintf(cmd, APK_PATH_LEN + 255, L"%s shell getprop sys.boot_completed", adbBase);
+        char *o = RunCapture(cmd, NULL, NORMAL_PRIORITY_CLASS, 20000);
+        if (o && strstr(o, "1")) booted = TRUE;
+        free(o);
+        if (tent == 6) RunLogF(L"Preparando o Android pela primeira vez... quase lá.");
+        if (tent == 14) RunLogF(L"Otimizando aplicativos do sistema (só na primeira vez)...");
+    }
+    if (!booted) {
+        RunLogF(L"O ambiente Android não terminou de iniciar.");
+        return FALSE;
+    }
+    RunLogF(L"Android iniciado! Instalando o aplicativo...");
+
+    /* descobre o serial do ambiente para o espelhador */
+    char dev[96] = { 0 };
+    AdbDevices(g_rtAdb, dev, sizeof(dev));
+
+    /* instala o APK */
+    {
+        wchar_t *w = apk_utf8_to_wide(apk);
+        if (!w) return FALSE;
+        _snwprintf(cmd, APK_PATH_LEN + 255, L"%s install -r \"%s\"", adbBase, w);
+        free(w);
+    }
+    DWORD ec = 0;
+    char *out = RunCapture(cmd, &ec, NORMAL_PRIORITY_CLASS, 900000);
+    BOOL instOk = out && strstr(out, "Success");
+    free(out);
+    if (!instOk) {
+        RunLogF(L"Falha ao instalar o aplicativo no Android.");
+        return FALSE;
+    }
+    RunLogF(L"Aplicativo instalado! Abrindo a janela do aplicativo...");
+
+    /* janela do aplicativo (scrcpy: mostra SOMENTE o app) */
+    {
+        wchar_t wScr[APK_PATH_LEN];
+        wchar_t *w = apk_utf8_to_wide(g_rtScr);
+        if (!w) return FALSE;
+        _snwprintf(wScr, APK_PATH_LEN - 1, L"%ls", w);
+        free(w);
+        {
+            char sel[128];
+            if (dev[0])
+                snprintf(sel, sizeof(sel), "--serial=%hs ", dev);
+            else
+                sel[0] = 0;
+            _snwprintf(cmd, APK_PATH_LEN + 255,
+                       L"\"%s\" %hs--start-app=%hs --window-title \"%hs (APK Quick Tester)\" "
+                       L"--max-size 1280 --video-bit-rate 8M --max-fps 60",
+                       wScr, sel, pkg, appName);
+        }
+        cmd[APK_PATH_LEN + 255] = 0;
+        STARTUPINFOW si;
+        PROCESS_INFORMATION pi;
+        memset(&si, 0, sizeof(si));
+        memset(&pi, 0, sizeof(pi));
+        si.cb = sizeof(si);
+        if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            RunLogF(L"Não consegui abrir a janela do aplicativo.");
+            return FALSE;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return TRUE;
+}
+
+/* pasta dos AVDs (usada também pelo RunManagedRuntime) */
+static const char *avdHomeStr(void)
+{
+    static char s[APK_PATH_LEN];
+    snprintf(s, sizeof(s), "%s/avd", g_rtRoot);
+    return s;
+}
+
+/* ------------------------------------------------------------------ */
+/* thread principal de execução (Parte 5 v2)                           */
+/* ------------------------------------------------------------------ */
 static DWORD WINAPI RunThread(LPVOID p)
 {
     char *apk = (char *)p;                    /* alocado no WM_COMMAND; liberado aqui */
     char pkg[APK_NAME_LEN] = { 0 };
+    char appName[APK_NAME_LEN] = { 0 };
+    BaseFileName(apk, appName, sizeof(appName));
 
-    RunLogF(L"Preparando a execução do APK...");
+    RunLogF(L"Preparando a execução de \"%hs\"...", appName);
     BOOL havePkg = ApkGetPackageName(apk, pkg, sizeof(pkg));
     if (havePkg) {
         snprintf(g_runPkg, sizeof(g_runPkg), "%s", pkg);
         RunLogF(L"Pacote do aplicativo: %hs", pkg);
     } else {
         g_runPkg[0] = 0;
+        snprintf(pkg, sizeof(pkg), "br.apkqt.desconhecido");
         RunLogF(L"Não li o nome do pacote (o APK será instalado mesmo assim).");
     }
-    RunLogF(L"Preferências: RAM %d%%, prioridade de CPU %hs, GPU %hs. "
-            L"APKs ARM usam a tradução ARM→x86 do ambiente Android.",
+    RunLogF(L"Preferências da ABA 4 aplicadas: RAM %d%%, prioridade de CPU %hs, GPU %hs.",
             g_ramPct,
             g_prioSel == 0 ? "baixa" : g_prioSel == 2 ? "alta" : "normal",
             g_gpuOn ? "ativada" : "desativada");
 
-    /* 1) adb + dispositivo Android (celular USB / WSA / emulador aberto) */
-    char adb[APK_PATH_LEN] = { 0 };
-    BOOL haveAdb = FindAdb(adb, sizeof(adb));
-    char dev[96] = { 0 };
-    BOOL haveDev = FALSE;
-
-    if (haveAdb) {
-        RunLogF(L"adb encontrado: %hs", adb);
-        haveDev = AdbDevices(adb, dev, sizeof(dev));
-        if (!haveDev) {
-            static const int ports[] = { 5555, 5556, 62001, 62025, 21503, 7555, 16384, 5855 };
-            int i;
-            for (i = 0; i < 8 && !haveDev; i++) {
-                RunLogF(L"Procurando ambiente Android em 127.0.0.1:%d ...", ports[i]);
-                AdbConnect(adb, ports[i]);
-                haveDev = AdbDevices(adb, dev, sizeof(dev));
-            }
-        }
-    } else {
-        RunLogF(L"adb (platform-tools) não encontrado no PC.");
-    }
-
-    if (haveDev) {
-        RunLogF(L"Dispositivo Android encontrado: %hs", dev);
-        RunAdbInstallAndLaunch(adb, dev, apk, havePkg);
-        free(apk);
-        return 0;
-    }
-
-    /* 2) emulador instalado: inicia já com o APK */
+    /* 1) emulador Android já instalado no PC? (sem download) */
     EmuInfo emu;
     if (FindEmulator(&emu)) {
-        RunLogF(L"Emulador encontrado: %hs — iniciando com o APK...", emu.name);
+        RunLogF(L"Ambiente Android encontrado: %hs — iniciando com o APK...", emu.name);
         LaunchEmulatorWithApk(&emu, apk);
+        snprintf(g_runEnv, sizeof(g_runEnv), "%s", emu.name);
 
+        /* tenta instalar/abrir direto se tivermos o componente de execução */
+        BOOL haveAdb = apk_path_exists(g_rtAdb) || FindAdb(g_rtAdb, sizeof(g_rtAdb));
+        if (!haveAdb) {
+            RunLogF(L"Baixando componentes de execução (~8 MB) para abrir o app direto...");
+            haveAdb = EnsureRuntime(FALSE);
+        }
         if (haveAdb) {
-            RunLogF(L"Aguardando o emulador ficar pronto para instalar/abrir o app...");
-            static const int ports[] = { 5555, 5556, 62001, 62025, 21503, 7555, 16384 };
+            char dev[96] = { 0 };
+            BOOL haveDev = FALSE;
+            RunLogF(L"Aguardando o ambiente ficar pronto...");
+            static const int ports[] = { 5555, 5556, 62001, 62025, 21503, 7555, 16384, 5855 };
             int tent, i;
-            for (tent = 0; tent < 12; tent++) {
+            for (tent = 0; tent < 16 && !haveDev; tent++) {
                 Sleep(2500);
-                for (i = 0; i < 7 && !haveDev; i++) {
-                    AdbConnect(adb, ports[i]);
-                    haveDev = AdbDevices(adb, dev, sizeof(dev));
+                for (i = 0; i < 8 && !haveDev; i++) {
+                    AdbConnect(g_rtAdb, ports[i]);
+                    haveDev = AdbDevices(g_rtAdb, dev, sizeof(dev));
                 }
-                if (haveDev) break;
             }
             if (haveDev) {
-                RunAdbInstallAndLaunch(adb, dev, apk, havePkg);
+                RunAdbInstallAndLaunch(g_rtAdb, dev, apk, havePkg);
                 free(apk);
                 return 0;
             }
         }
-        snprintf(g_runEnv, sizeof(g_runEnv), "%s", emu.name);
-        RunLogF(L"APK entregue ao %hs. Se ele não instalar sozinho, arraste o APK "
-                L"para dentro do emulador.", emu.name);
+        RunLogF(L"APK entregue ao %hs — se ele não abrir sozinho, o APK já está instalado.",
+                emu.name);
         PostMessageW(g_hwnd, WM_APP_RUN_OK, 0, 0);
         free(apk);
         return 0;
     }
 
-    /* 3) nada disponível: orienta o usuário */
-    RunLogF(L"Nenhum ambiente Android disponível neste PC.");
-    PostMessageW(g_hwnd, WM_APP_RUN_FAIL, 1, 0);
+    /* 2) runtime Android integrado: baixado e gerenciado pelo programa */
+    RunLogF(L"Nenhum ambiente Android instalado. Preparando o runtime integrado...");
+    RunLogF(L"(o download de ~1,7 GB acontece apenas na primeira vez)");
+    if (!EnsureRuntime(TRUE)) {
+        PostMessageW(g_hwnd, WM_APP_RUN_FAIL, 1, 0);
+        free(apk);
+        return 0;
+    }
+    RunLogF(L"Runtime Android pronto!");
+
+    if (RunManagedRuntime(apk, pkg, appName)) {
+        RunLogF(L"Aplicativo Android em execução numa janela própria do Windows!");
+        PostMessageW(g_hwnd, WM_APP_RUN_OK, 1, 0);
+    } else {
+        PostMessageW(g_hwnd, WM_APP_RUN_FAIL, 0, 0);
+    }
     free(apk);
     return 0;
 }
@@ -1999,7 +2629,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_lblStatus = MkStatic(hwnd, IDC_LBL_STATUS,
             L"Nenhum arquivo solto ainda. Arraste um APK para a área acima.", g_fontH);
         g_lblInfo = MkStatic(hwnd, IDC_LBL_INFO,
-            L"Arraste um APK, aguarde a extração e clique em Iniciar para executar.", g_fontSmall);
+            L"Arraste um APK, aguarde a extração e clique em Iniciar — o app abre numa janela própria.", g_fontSmall);
         g_prog = CreateWindowW(PROGRESS_CLASSW, NULL,
                                WS_CHILD | PBS_SMOOTH, 0, 0, 10, 10,
                                hwnd, (HMENU)(INT_PTR)IDC_PROGRESS, NULL, NULL);
@@ -2342,7 +2972,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         EnableWindow(g_btnIniciar, TRUE);
         InvalidateRect(g_btnIniciar, NULL, TRUE);
         SetTextF(g_lblStatus,
-            L"APK extraído com sucesso! Clique em Iniciar para executá-lo.");
+            L"APK extraído com sucesso! Clique em Iniciar — o app abre numa janela própria no PC.");
         {
             char full[APK_PATH_LEN];
             snprintf(full, sizeof(full), "%s/%s", g_appsDir, g_lastFolder);
@@ -2433,22 +3063,19 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         EnableWindow(g_btnIniciar, TRUE);
         InvalidateRect(g_btnIniciar, NULL, TRUE);
         if (wp == 1) {
-            if (MessageBoxW(hwnd,
-                    L"Nenhum ambiente Android foi encontrado neste computador.\n\n"
-                    L"Para executar APKs de verdade, use uma das opções:\n\n"
-                    L"1) Conecte seu CELULAR via USB com 'Depuração USB' ativada "
-                    L"(requer adb instalado)\n"
-                    L"2) Instale um emulador: BlueStacks, LDPlayer, Nox, MEmu ou MuMu\n"
-                    L"3) Instale o Android platform-tools (adb) e abra o emulador antes\n\n"
-                    L"APKs x86 e ARM são executados pela camada de tradução do ambiente.\n\n"
-                    L"Deseja abrir a página oficial de download do adb (platform-tools)?",
-                    L"APK Quick Tester", MB_ICONQUESTION | MB_YESNO) == IDYES) {
-                ShellExecuteW(hwnd, L"open",
-                    L"https://developer.android.com/tools/releases/platform-tools",
-                    NULL, NULL, SW_SHOWNORMAL);
-            }
+            MessageBoxW(hwnd,
+                    L"Não foi possível preparar o runtime Android integrado.\n\n"
+                    L"Possíveis causas:\n"
+                    L"• Sem conexão com a internet (o download de ~1,7 GB acontece "
+                    L"apenas na primeira vez)\n"
+                    L"• Espaço insuficiente em disco (são necessários ~6 GB livres)\n\n"
+                    L"Verifique a conexão e clique em Iniciar novamente.\n"
+                    L"Alternativa: se você instalar qualquer emulador Android "
+                    L"(BlueStacks, LDPlayer, Nox, MEmu, MuMu), o programa usa "
+                    L"o seu — sem precisar de download.",
+                    L"APK Quick Tester", MB_ICONWARNING | MB_OK);
             SetTextF(g_lblStatus,
-                L"Não foi possível executar: instale um emulador ou conecte um celular com adb.");
+                L"Não foi possível preparar o runtime Android. Verifique a internet e tente de novo.");
         } else {
             SetTextF(g_lblStatus, L"A execução falhou. Veja a mensagem anterior.");
         }

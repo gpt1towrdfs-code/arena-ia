@@ -1,55 +1,39 @@
-# APK Quick Tester — PARTE 5/5 (VERSÃO FINAL)
+# APK Quick Tester — PARTE 5 (v2) — RUNTIME ANDROID INTEGRADO
 
-**APK Quick Tester.exe** — app nativo para Windows (C + Win32 API, ~650 KB, sem dependências).
+**APK Quick Tester.exe** — app nativo para Windows (C + Win32, ~660 KB).
 
-## Como o botão "Iniciar" executa o APK (de verdade)
+## Como funciona a execução (sem celular, sem ADB, sem passos manuais)
 
-Um .EXE nativo não contém o Android dentro dele — por isso o programa usa o
-**ambiente Android disponível no PC**, nesta ordem:
+Ao clicar em **Iniciar**:
 
-1. **adb (Android platform-tools)** + dispositivo:
-   - celular conectado via USB com "Depuração USB" ativada;
-   - WSA (Windows Subsystem for Android) na porta 5855;
-   - qualquer emulador já aberto (procura nas portas 5555/5556/62001/62025/21503/7555/16384).
-2. **Emulador instalado** (procurado em Program Files): BlueStacks 5, LDPlayer 9/4,
-   NoxPlayer, MEmu, MuMu Player 12/6 — iniciado **já com o APK**, com limite de
-   RAM e prioridade de CPU aplicados; depois o programa conecta via adb para
-   instalar e abrir o app automaticamente.
+1. **Se houver emulador Android instalado** (BlueStacks, LDPlayer, Nox, MEmu, MuMu):
+   usa o seu — inicia com o APK e abre o app direto (instala e lança via componentes internos).
+2. **Caso contrário, usa o runtime Android INTEGRADO**, preparado 100% automaticamente
+   pelo programa (apenas na primeira execução, ~1,7 GB de download, ~6 GB de disco):
+   - **Emulador Android oficial do Google** (versão mais recente, consultada automaticamente);
+   - **Imagem de sistema Android 12 (x86_64)** com **tradução ARM→x86 nativa**
+     (roda APKs ARM e x86);
+   - **Espelhador de tela** que abre o aplicativo numa **janela própria do Windows,
+     mostrando SOMENTE o app** (sem interface do Android, sem Play Store, sem desktop virtual);
+   - Máquina virtual Android criada pelo próprio programa (AVD "APKQT"),
+     invisível em segundo plano, com **limite de RAM (Job Object)**, **núcleos de CPU**
+     e **GPU** conforme as configurações da ABA 4;
+   - Nas próximas execuções, o Android inicia rapidamente (imagem já preparada).
 
-O aplicativo é aberto **DIRETO na tela do app** (via `adb shell monkey` com
-LAUNCHER): **sem Play Store, sem tela inicial do Android** — foco total para o
-desenvolvedor testar o próprio app e procurar bugs.
+O download é feito direto dos servidores oficiais do Google (dl.google.com) e do
+scrcpy (GitHub) — o programa localiza sozinho as versões atuais consultando os
+metadados oficiais.
 
-- **APKs x86 e ARM**: ambos funcionam; ARM executa pela camada de tradução
-  ARM→x86 do ambiente (Intel Bridge nos emuladores, ou dispositivo ARM real).
-- **Nome do pacote**: extraído do AndroidManifest.xml binário (parser AXML
-  próprio, validado com APK real) — usado para abrir o app automaticamente.
-- **Configurações da ABA 4 aplicadas na execução**:
-  - limite de RAM → **Job Object** do Windows (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`)
-    no processo do ambiente Android;
-  - prioridade de CPU → `SetPriorityClass` (IDLE/NORMAL/HIGH);
-  - aceleração por GPU → preferência registrada e usada quando o ambiente suporta.
-- **Registro de execução**: cada "Iniciar" bem-sucedido grava
-  `saves\<app>\execucao.txt` (data/hora, pacote, ambiente) — a ABA 2 mostra o
-  histórico real de execuções.
-- **Sem ambiente disponível**: o programa explica as 3 opções (celular/adb,
-  emulador, platform-tools) e oferece abrir a página oficial de download.
-
-## Histórico completo (Partes 1-5)
-- **P1**: janela, 4 abas, arrastar APK · **P2**: extração com progresso, botão
-  Iniciar, aba Saves persistente · **P3**: Temas (Light/Dark/imagem/cor)
-  · **P4**: hardware detectado + opções de desempenho · **P5**: execução real.
+## Histórico
+- P1 janela/abas/arrastar · P2 extração+Saves · P3 Temas · P4 Hardware/Desempenho
+- P5 execução real: runtime integrado + app em janela própria
 
 ## Dados
 ```
-%LOCALAPPDATA%\APKQuickTester\  apps\ · saves\ · apps.dat · settings.dat
+%LOCALAPPDATA%\APKQuickTester\
+├── runtime\       → emulador, imagem de sistema, componentes, espelhador, AVD
+├── apps\ · saves\ · apps.dat · settings.dat
 ```
 
-## Compilar (fonte em src/)
-Linux + llvm-mingw: `./src/build.sh` · Windows + mingw-w64:
-```
-x86_64-w64-mingw32-windres src/app.rc -O coff -o app_res.o
-x86_64-w64-mingw32-gcc -O2 -municode -mwindows -Isrc -o "APK Quick Tester.exe" ^
-    src/main.c src/apk_core.c src/miniz.c app_res.o ^
-    -lcomctl32 -lshell32 -lole32 -luuid -lgdi32 -luser32 -lcomdlg32 -lwindowscodecs -ldxgi
-```
+## Compilar (src/)
+Linux + llvm-mingw: `./src/build.sh` (inclui -lwininet).
