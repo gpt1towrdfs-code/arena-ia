@@ -215,8 +215,12 @@ int apk_mkdirs(const char *path)
 int apk_rmtree(const char *path)
 {
     if (!apk_path_exists(path)) return 1;
-    char names[APK_MAX_LISTDIR][APK_NAME_LEN];
-    int is_dir[APK_MAX_LISTDIR];
+    /* listagens vão para o HEAP: 512 entradas x 256 bytes por nível
+       estourariam a pilha (1 MB) em pastas com vários níveis            */
+    char (*names)[APK_NAME_LEN] = (char (*)[APK_NAME_LEN])
+        malloc(APK_MAX_LISTDIR * APK_NAME_LEN);
+    int *is_dir = (int *)malloc(APK_MAX_LISTDIR * sizeof(int));
+    if (!names || !is_dir) { free(names); free(is_dir); return 0; }
     int n = apk_list_dir(path, names, is_dir, APK_MAX_LISTDIR);
     int i;
     for (i = 0; i < n; i++) {
@@ -225,6 +229,8 @@ int apk_rmtree(const char *path)
         if (is_dir[i]) apk_rmtree(sub);
         else core_remove_file(sub);
     }
+    free(names);
+    free(is_dir);
     core_remove_empty_dir(path);
     return !apk_path_exists(path);
 }

@@ -2085,25 +2085,31 @@ static BOOL ExtractZipDir(const char *zipUtf8, const char *destDir)
     return ok;
 }
 
-/* procura um arquivo por nome dentro de uma pasta (recursivo) */
+/* procura um arquivo por nome dentro de uma pasta (recursivo)
+   listagens no HEAP para não estourar a pilha em árvores profundas */
 static BOOL FindFileRec(const char *dir, const char *name, char *out, size_t sz, int depth)
 {
-    if (depth > 6) return FALSE;
-    char names[APK_MAX_LISTDIR][APK_NAME_LEN];
-    int isdir[APK_MAX_LISTDIR];
+    if (depth > 8) return FALSE;
+    char (*names)[APK_NAME_LEN] = (char (*)[APK_NAME_LEN])
+        malloc(APK_MAX_LISTDIR * APK_NAME_LEN);
+    int *isdir = (int *)malloc(APK_MAX_LISTDIR * sizeof(int));
+    if (!names || !isdir) { free(names); free(isdir); return FALSE; }
     int n = apk_list_dir(dir, names, isdir, APK_MAX_LISTDIR);
     int i;
-    for (i = 0; i < n; i++) {
+    BOOL found = FALSE;
+    for (i = 0; i < n && !found; i++) {
         char full[APK_PATH_LEN];
         snprintf(full, sizeof(full), "%s/%s", dir, names[i]);
         if (isdir[i]) {
-            if (FindFileRec(full, name, out, sz, depth + 1)) return TRUE;
+            found = FindFileRec(full, name, out, sz, depth + 1);
         } else if (_stricmp(names[i], name) == 0) {
             snprintf(out, sz, "%s", full);
-            return TRUE;
+            found = TRUE;
         }
     }
-    return FALSE;
+    free(names);
+    free(isdir);
+    return found;
 }
 
 /* procura o arquivo zip mais recente do emulador no XML do repositório */
@@ -2391,6 +2397,7 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
         RunLogF(L"Falha ao configurar a máquina virtual.");
         return FALSE;
     }
+    LogFW(L"RunManagedRuntime: AVD criado, configurando variáveis de ambiente...");
 
     {
         wchar_t wAvd[APK_PATH_LEN], wRt[APK_PATH_LEN], wAd[APK_PATH_LEN];
@@ -2431,6 +2438,8 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
         memset(&pi, 0, sizeof(pi));
         si.cb = sizeof(si);
         if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
+            LogFW(L"RunManagedRuntime: CreateProcessW do emulador falhou (erro %u)",
+                  (unsigned)GetLastError());
             RunLogF(L"Falha ao iniciar o ambiente Android.");
             return FALSE;
         }
@@ -2438,6 +2447,7 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
         CloseHandle(pi.hThread);
         ResumeThread(pi.hThread);
         CloseHandle(pi.hProcess);
+        LogFW(L"RunManagedRuntime: emulador iniciado (PID %u)", (unsigned)pi.dwProcessId);
     }
     snprintf(g_runEnv, sizeof(g_runEnv), "Runtime Android integrado");
 
@@ -2476,8 +2486,7 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
         return FALSE;
     }
     RunLogF(L"Android iniciado! Instalando o aplicativo...");
-
-    /* descobre o serial do ambiente para o espelhador */
+    LogFW(L"RunManagedRuntime: Android bootado, instalando APK...");
     char dev[96] = { 0 };
     AdbDevices(g_rtAdb, dev, sizeof(dev));
 
@@ -2494,9 +2503,11 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
     free(out);
     if (!instOk) {
         RunLogF(L"Falha ao instalar o aplicativo no Android.");
+        LogFW(L"RunManagedRuntime: instalação falhou (exit=%u)", (unsigned)ec);
         return FALSE;
     }
     RunLogF(L"Aplicativo instalado! Abrindo a janela do aplicativo...");
+    LogFW(L"RunManagedRuntime: APK instalado, iniciando janela do app (scrcpy)...");
 
     /* janela do aplicativo (scrcpy: mostra SOMENTE o app) */
     {
@@ -2523,11 +2534,14 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
         memset(&pi, 0, sizeof(pi));
         si.cb = sizeof(si);
         if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            LogFW(L"RunManagedRuntime: scrcpy CreateProcessW falhou (erro %u)",
+                  (unsigned)GetLastError());
             RunLogF(L"Não consegui abrir a janela do aplicativo.");
             return FALSE;
         }
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+        LogFW(L"RunManagedRuntime: janela do app aberta (PID %u)", (unsigned)pi.dwProcessId);
     }
     return TRUE;
 }
@@ -2614,6 +2628,7 @@ static DWORD WINAPI RunThread(LPVOID p)
     }
     RunLogF(L"Runtime Android pronto!");
 
+    LogFW(L"RunThread: criando máquina virtual...");
     if (RunManagedRuntime(apk, pkg, appName)) {
         RunLogF(L"Aplicativo Android em execução numa janela própria do Windows!");
         PostMessageW(g_hwnd, WM_APP_RUN_OK, 1, 0);
@@ -2889,7 +2904,11 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 char *copy = (char *)malloc(APK_PATH_LEN);
                 if (!copy) { g_running = 0; EnableWindow(g_btnIniciar, TRUE); break; }
                 memcpy(copy, apkPath, APK_PATH_LEN);
-                HANDLE th = CreateThread(NULL, 0, RunThread, copy, 0, NULL);
+                /* stack de 16 MB: a execução usa rotinas recursivas de
+                   pastas (emulador tem árvore profunda); o padrão de
+                   1 MB provocava morte instantânea do processo         */
+                HANDLE th = CreateThread(NULL, 16 * 1024 * 1024, RunThread, copy,
+                                         STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
                 if (th) {
                     CloseHandle(th);
                 } else {
