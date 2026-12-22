@@ -1,0 +1,35 @@
+#include <windows.h>
+
+#define VER_FILEVERSION             0,2,0,0
+#define VER_PRODUCTVERSION          0,2,0,0
+
+1 RT_MANIFEST "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    VER_FILEVERSION
+ PRODUCTVERSION VER_PRODUCTVERSION
+ FILEFLAGSMASK  0x3fL
+ FILEFLAGS      0x0L
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "joaovitormelo"
+            VALUE "FileDescription",  "APK Quick Tester - Parte 2/5 (extrai APK e gerencia aplicativos salvos)"
+            VALUE "FileVersion",      "0.2.0.0"
+            VALUE "InternalName",     "APKQuickTester"
+            VALUE "LegalCopyright",   ""
+            VALUE "OriginalFilename", "APK Quick Tester.exe"
+            VALUE "ProductName",      "APK Quick Tester"
+            VALUE "ProductVersion",   "0.2.0.0 (Parte 2)"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
