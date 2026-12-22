@@ -1,16 +1,16 @@
 /* =====================================================================
-   APK Quick Tester — PARTE 3/5
+   APK Quick Tester — PARTE 4/5
    main.c — interface Win32 (C puro, mingw-w64)
 
-   PARTE 1 (mantida): janela "APK Quick Tester", 4 abas, área de arrastar.
-   PARTE 2 (mantida): botão "Iniciar", extração do APK com progresso,
-     aba Saves & Aplicativos Salvos persistente.
-   PARTE 3 (nova): aba Temas com personalização completa:
-     - ☀ Tema Light  - 🌙 Tema Dark
-     - 🖼 Imagem própria de fundo (bmp/jpg/png/gif via WIC)
-     - 🎨 Cor sólida personalizada (diálogo de cores)
-     - Tudo repintado automaticamente (abas, botões, listas, textos)
-     - Tema salvo em settings.dat e restaurado ao reabrir
+   PARTE 1: janela "APK Quick Tester", 4 abas, área de arrastar.
+   PARTE 2: botão "Iniciar", extração do APK com progresso,
+            aba Saves & Aplicativos Salvos persistente.
+   PARTE 3: aba Temas (Light, Dark, imagem própria, cor sólida) persistente.
+   PARTE 4 (nova): aba Opções & Desempenho
+            - detecção automática: processador, RAM, GPU dedicada (DXGI)
+            - slider de limite de RAM, prioridade de CPU, aceleração por GPU
+            - sem GPU dedicada: opção cinza + mensagem
+            - tudo salvo em settings.dat
    ===================================================================== */
 #ifndef UNICODE
 #define UNICODE
@@ -30,6 +30,7 @@
 #include <objidl.h>
 #include <wincodec.h>
 #include <commdlg.h>
+#include <dxgi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,8 +69,22 @@
 #define IDC_LBL_COLORVAL    308
 #define IDC_LBL_TEMA_ATUAL  309
 
-#define IDC_LBL_OP1         401
-#define IDC_LBL_OP2         402
+#define IDC_LBL_HW_TITLE    401
+#define IDC_LBL_HW_CPU      402
+#define IDC_LBL_HW_RAM      403
+#define IDC_LBL_HW_GPU      404
+#define IDC_BTN_HW_RESCAN   405
+#define IDC_LBL_RAM_TITLE   406
+#define IDC_SLIDER_RAM      407
+#define IDC_LBL_RAM_VAL     408
+#define IDC_LBL_PRIO_TITLE  409
+#define IDC_BTN_PRIO0       410
+#define IDC_BTN_PRIO1       411
+#define IDC_BTN_PRIO2       412
+#define IDC_LBL_GPU_TITLE   413
+#define IDC_BTN_GPU         414
+#define IDC_LBL_GPU_NOTE    415
+#define IDC_LBL_OP_NOTE     416
 
 /* mensagens da thread de extração -> UI */
 #define WM_APP_PROGRESS     (WM_APP + 1)
@@ -102,9 +117,14 @@ static HWND  g_lblSavesTitle, g_listSaves, g_lblSavesNote;
 static HWND  g_lblTemaTitle, g_lblTemaHint;
 static HWND  g_btnLight, g_btnDark, g_btnImg, g_btnImgClear, g_lblImgPath;
 static HWND  g_btnColor, g_lblColorVal, g_lblTemaAtual;
-static HWND  g_lblOp1, g_lblOp2, g_lblParte;
+static HWND  g_lblHwTitle, g_lblHwCpu, g_lblHwRam, g_lblHwGpu, g_btnRescan;
+static HWND  g_lblRamTitle, g_sliderRam, g_lblRamVal;
+static HWND  g_lblPrioTitle;
+static HWND  g_btnPrio0, g_btnPrio1, g_btnPrio2;
+static HWND  g_lblGpuTitle, g_btnGpu, g_lblGpuNote, g_lblOpNote;
+static HWND  g_lblParte;
 static HFONT g_font, g_fontSmall, g_fontH, g_fontBtn, g_fontDrop, g_fontDrop2, g_fontTabSel;
-static HBRUSH g_bgBrush, g_panelBrush;      /* recriados a cada ApplyTheme */
+static HBRUSH g_bgBrush, g_panelBrush;
 
 static UINT  g_dpi = 96;
 static int   DPI(int v) { return v * (int)g_dpi / 96; }
@@ -119,15 +139,43 @@ static HFONT MakeFont(int h, int weight, BOOL italic)
 static int      g_themeId = THEME_LIGHT;
 static COLORREF g_customColor = RGB(240, 242, 247);
 static char     g_imagePath[APK_PATH_LEN] = { 0 };
-static HBITMAP  g_bgBmp   = NULL;          /* imagem de fundo carregada */
+static HBITMAP  g_bgBmp   = NULL;
 static HDC      g_bgMemDC = NULL;
 static int      g_bgW = 0, g_bgH = 0;
 static ThemeColors g_c;
+
+/* estado geral (Partes 1/2) */
+static char    g_dataDir[APK_PATH_LEN], g_appsDir[APK_PATH_LEN], g_savesDir[APK_PATH_LEN], g_datPath[APK_PATH_LEN];
+static char    g_settingsPath[APK_PATH_LEN] = { 0 };
+static SavedApp g_apps[APK_MAX_APPS];
+static int      g_count = 0;
+static volatile LONG g_busy = 0;
+static int           g_lastPct = -1;
+static char     g_lastFolder[APK_NAME_LEN] = { 0 };
+static char     g_lastName[APK_NAME_LEN]   = { 0 };
+static int      g_dropLoaded = 0;
+
+/* hardware detectado (Parte 4) */
+static char     g_hwCpuName[160] = { 0 };
+static DWORD    g_hwThreads = 0;
+static uint64_t g_hwRamBytes = 0;
+static BOOL     g_hwGpuDedicated = FALSE;
+static char     g_hwGpuName[160] = { 0 };
+static unsigned g_hwGpuMemMB = 0;
+static char     g_hwIgpuName[160] = { 0 };
+
+/* opções de desempenho (Parte 4, persistidas) */
+static int      g_ramPct  = 60;   /* % da RAM que o programa pode usar (10..100) */
+static int      g_prioSel = 1;    /* 0=baixa 1=normal 2=alta                     */
+static BOOL     g_gpuOn   = FALSE;/* aceleração por GPU (se houver dedicada)     */
 
 static const wchar_t *g_tabNames[4] = {
     L"Carregar APK", L"Saves & Aplicativos Salvos", L"Temas", L"Opções & Desempenho"
 };
 
+/* ------------------------------------------------------------------ */
+/* helpers básicos                                                     */
+/* ------------------------------------------------------------------ */
 static COLORREF ShiftColor(COLORREF c, int delta)
 {
     int r = GetRValue(c) + delta, g = GetGValue(c) + delta, b = GetBValue(c) + delta;
@@ -137,6 +185,49 @@ static COLORREF ShiftColor(COLORREF c, int delta)
     return RGB(r, g, b);
 }
 
+static void SetUtf8Text(HWND h, const char *utf8)
+{
+    wchar_t *w = apk_utf8_to_wide(utf8);
+    if (w) { SetWindowTextW(h, w); free(w); }
+}
+
+static HWND MkStatic(HWND parent, int id, const wchar_t *text, HFONT f)
+{
+    HWND h = CreateWindowW(L"Static", text, WS_CHILD | WS_VISIBLE,
+                           0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, NULL, NULL);
+    SendMessageW(h, WM_SETFONT, (WPARAM)f, TRUE);
+    return h;
+}
+
+static HWND MkButton(HWND parent, int id, const wchar_t *text, HFONT f)
+{
+    HWND h = CreateWindowW(L"Button", text,
+                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                           0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, NULL, NULL);
+    SendMessageW(h, WM_SETFONT, (WPARAM)f, TRUE);
+    return h;
+}
+
+static void MoveCtrl(HWND h, int x, int y, int w, int ht)
+{
+    SetWindowPos(h, NULL, DPI(x), DPI(y), DPI(w), DPI(ht),
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void SetTextF(HWND h, const wchar_t *fmt, ...)
+{
+    wchar_t buf[1400];
+    va_list ap;
+    va_start(ap, fmt);
+    vswprintf(buf, 1399, fmt, ap);
+    va_end(ap);
+    buf[1399] = 0;
+    SetWindowTextW(h, buf);
+}
+
+/* ------------------------------------------------------------------ */
+/* cores do tema                                                       */
+/* ------------------------------------------------------------------ */
 static void ComputeThemeColors(int id)
 {
     memset(&g_c, 0, sizeof(g_c));
@@ -181,7 +272,7 @@ static void ComputeThemeColors(int id)
         }
         g_c.go = RGB(64, 158, 72);
         g_c.goText = RGB(255, 255, 255);
-    } else {                       /* LIGHT e IMAGE (painel claro p/ legibilidade) */
+    } else {                       /* LIGHT e IMAGE */
         g_c.bg = RGB(243, 244, 247);
         g_c.panel = RGB(255, 255, 255);
         g_c.text = RGB(38, 41, 48);
@@ -208,7 +299,7 @@ static void BuildThemeBrushes(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* imagem de fundo (WIC: bmp/jpg/png/gif/tiff/hdp...)                  */
+/* imagem de fundo (WIC: bmp/jpg/png/gif)                              */
 /* ------------------------------------------------------------------ */
 static void DestroyBackgroundImage(void)
 {
@@ -254,7 +345,7 @@ static BOOL LoadBackgroundImageFromPath(void)
         memset(&bmi, 0, sizeof(bmi));
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = g_bgW;
-        bmi.bmiHeader.biHeight = -g_bgH;      /* top-down */
+        bmi.bmiHeader.biHeight = -g_bgH;
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
@@ -266,7 +357,6 @@ static BOOL LoadBackgroundImageFromPath(void)
             hr = conv->lpVtbl->CopyPixels(conv, &rc, stride,
                                           (UINT)stride * (UINT)g_bgH, bits);
             if (SUCCEEDED(hr)) {
-                /* compõe transparência sobre branco p/ PNG/GIF com alpha */
                 DWORD total = (DWORD)g_bgW * (DWORD)g_bgH;
                 DWORD i;
                 for (i = 0; i < total; i++) {
@@ -303,8 +393,6 @@ static BOOL LoadBackgroundImageFromPath(void)
     return ok;
 }
 
-/* desenha a porção da imagem que cobre a região (wx,wy,ww,wh) da janela
-   principal no rect de destino (dx,dy,dw,dh) do DC                     */
 static void PaintImagePortion(HDC dst, int dx, int dy, int dw, int dh,
                               int wx, int wy, int ww, int wh)
 {
@@ -319,10 +407,8 @@ static void PaintImagePortion(HDC dst, int dx, int dy, int dw, int dh,
 }
 
 /* ------------------------------------------------------------------ */
-/* settings.dat (tema, imagem, cor)                                    */
+/* settings.dat                                                        */
 /* ------------------------------------------------------------------ */
-static char g_settingsPath[APK_PATH_LEN] = { 0 };
-
 static void SaveSettings(void)
 {
     if (!g_settingsPath[0]) return;
@@ -334,6 +420,9 @@ static void SaveSettings(void)
             (unsigned)GetRValue(g_customColor),
             (unsigned)GetGValue(g_customColor),
             (unsigned)GetBValue(g_customColor));
+    fprintf(f, "ram=%d\n", g_ramPct);
+    fprintf(f, "prio=%d\n", g_prioSel);
+    fprintf(f, "gpu=%d\n", g_gpuOn ? 1 : 0);
     fclose(f);
 }
 
@@ -353,58 +442,17 @@ static void LoadSettings(void)
             g_customColor = RGB((int)r, (int)g, (int)b);
         } else if (strncmp(line, "image=", 6) == 0) {
             snprintf(g_imagePath, sizeof(g_imagePath), "%s", line + 6);
+        } else if (sscanf(line, "ram=%d", &t) == 1) {
+            if (t < 10) t = 10;
+            if (t > 100) t = 100;
+            g_ramPct = t;
+        } else if (sscanf(line, "prio=%d", &t) == 1) {
+            if (t >= 0 && t <= 2) g_prioSel = t;
+        } else if (sscanf(line, "gpu=%d", &t) == 1) {
+            g_gpuOn = t != 0;
         }
     }
     fclose(f);
-}
-
-/* ------------------------------------------------------------------ */
-/* estado global (Parte 2)                                             */
-/* ------------------------------------------------------------------ */
-static char    g_dataDir[APK_PATH_LEN], g_appsDir[APK_PATH_LEN], g_savesDir[APK_PATH_LEN], g_datPath[APK_PATH_LEN];
-static SavedApp g_apps[APK_MAX_APPS];
-static int      g_count = 0;
-static volatile LONG g_busy = 0;
-static int           g_lastPct = -1;
-static char     g_lastFolder[APK_NAME_LEN] = { 0 };
-static char     g_lastName[APK_NAME_LEN]   = { 0 };
-static int      g_dropLoaded = 0;
-
-/* ------------------------------------------------------------------ */
-/* helpers de UI                                                       */
-/* ------------------------------------------------------------------ */
-static HWND MkStatic(HWND parent, int id, const wchar_t *text, HFONT f)
-{
-    HWND h = CreateWindowW(L"Static", text, WS_CHILD | WS_VISIBLE,
-                           0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, NULL, NULL);
-    SendMessageW(h, WM_SETFONT, (WPARAM)f, TRUE);
-    return h;
-}
-
-static HWND MkButton(HWND parent, int id, const wchar_t *text, HFONT f)
-{
-    HWND h = CreateWindowW(L"Button", text,
-                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                           0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, NULL, NULL);
-    SendMessageW(h, WM_SETFONT, (WPARAM)f, TRUE);
-    return h;
-}
-
-static void MoveCtrl(HWND h, int x, int y, int w, int ht)
-{
-    SetWindowPos(h, NULL, DPI(x), DPI(y), DPI(w), DPI(ht),
-                 SWP_NOZORDER | SWP_NOACTIVATE);
-}
-
-static void SetTextF(HWND h, const wchar_t *fmt, ...)
-{
-    wchar_t buf[1400];
-    va_list ap;
-    va_start(ap, fmt);
-    vswprintf(buf, 1399, fmt, ap);
-    va_end(ap);
-    buf[1399] = 0;
-    SetWindowTextW(h, buf);
 }
 
 /* ------------------------------------------------------------------ */
@@ -447,6 +495,171 @@ static void BuildPaths(void)
     snprintf(g_settingsPath, sizeof(g_settingsPath), "%s/settings.dat", g_dataDir);
     apk_mkdirs(g_appsDir);
     apk_mkdirs(g_savesDir);
+}
+
+/* ------------------------------------------------------------------ */
+/* hardware: CPU / RAM / GPU (dedicada?)                               */
+/* ------------------------------------------------------------------ */
+static void FormatGB(uint64_t bytes, char *out, size_t sz)   /* "16,0" */
+{
+    double gb = bytes / (1024.0 * 1024.0 * 1024.0);
+    snprintf(out, sz, "%.1f", gb);
+    {
+        char *p = strchr(out, '.');
+        if (p) *p = ',';
+    }
+}
+
+/* IID próprio (não depende do uuid lib para DXGI em modo C) */
+static const IID APK_IID_IDXGIFactory1 =
+    { 0x770aae78, 0x3265, 0x4dcb, { 0xB9, 0x44, 0xF6, 0x1C, 0xF5, 0xC5, 0xD6, 0xAF } };
+
+static BOOL NameIsIntegratedGpu(const char *name)
+{
+    return strstr(name, "UHD") != NULL || strstr(name, "Iris") != NULL ||
+           strstr(name, "HD Graphics") != NULL;
+}
+
+static void DetectHardware(void)
+{
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    g_hwThreads = si.dwNumberOfProcessors;
+
+    MEMORYSTATUSEX ms;
+    memset(&ms, 0, sizeof(ms));
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms))
+        g_hwRamBytes = ms.ullTotalPhys;
+
+    /* nome do processador (registro do Windows) */
+    g_hwCpuName[0] = 0;
+    {
+        HKEY k;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                          L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                          0, KEY_READ, &k) == ERROR_SUCCESS) {
+            wchar_t wn[160];
+            DWORD sz = sizeof(wn), type = 0;
+            if (RegQueryValueExW(k, L"ProcessorNameString", NULL, &type,
+                                 (LPBYTE)wn, &sz) == ERROR_SUCCESS && type == REG_SZ) {
+                char *u8 = apk_wide_to_utf8(wn);
+                if (u8) { snprintf(g_hwCpuName, sizeof(g_hwCpuName), "%s", u8); free(u8); }
+            }
+            RegCloseKey(k);
+        }
+    }
+    if (!g_hwCpuName[0])
+        snprintf(g_hwCpuName, sizeof(g_hwCpuName), "Processador (%u threads)",
+                 (unsigned)g_hwThreads);
+
+    /* GPU: dedicada = memória própria >= 512 MB */
+    g_hwGpuDedicated = FALSE;
+    g_hwGpuName[0] = 0;
+    g_hwGpuMemMB = 0;
+    g_hwIgpuName[0] = 0;
+    {
+        IDXGIFactory1 *fac = NULL;
+        HRESULT hr = CreateDXGIFactory1(&APK_IID_IDXGIFactory1, (void **)&fac);
+        if (SUCCEEDED(hr) && fac) {
+            SIZE_T bestDed = 0, bestIsh = 0;
+            UINT i;
+            for (i = 0; i < 16; i++) {
+                IDXGIAdapter1 *ad = NULL;
+                if (fac->lpVtbl->EnumAdapters1(fac, i, &ad) != S_OK) break;
+                DXGI_ADAPTER_DESC1 d;
+                if (SUCCEEDED(ad->lpVtbl->GetDesc1(ad, &d))) {
+                    if (!(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
+                        !wcsstr(d.Description, L"Basic")) {
+                        char *u8 = apk_wide_to_utf8(d.Description);
+                        BOOL intelInteg = u8 && NameIsIntegratedGpu(u8);
+                        if (!intelInteg &&
+                            d.DedicatedVideoMemory >= 512ULL * 1024 * 1024 &&
+                            d.DedicatedVideoMemory > bestDed) {
+                            bestDed = d.DedicatedVideoMemory;
+                            if (u8) {
+                                snprintf(g_hwGpuName, sizeof(g_hwGpuName), "%s", u8);
+                                g_hwGpuMemMB = (unsigned)(bestDed / (1024 * 1024));
+                                g_hwGpuDedicated = TRUE;
+                            }
+                        } else if (!g_hwGpuDedicated && d.DedicatedVideoMemory > bestIsh) {
+                            bestIsh = d.DedicatedVideoMemory;
+                            if (u8)
+                                snprintf(g_hwIgpuName, sizeof(g_hwIgpuName), "%s", u8);
+                        }
+                    }
+                }
+                ad->lpVtbl->Release(ad);
+            }
+            fac->lpVtbl->Release(fac);
+        }
+    }
+}
+
+static void RefreshHwLabels(void)
+{
+    char b[420], gb[32];
+
+    snprintf(b, sizeof(b), "Processador: %s (%u threads)",
+             g_hwCpuName, (unsigned)g_hwThreads);
+    SetUtf8Text(g_lblHwCpu, b);
+
+    FormatGB(g_hwRamBytes, gb, sizeof(gb));
+    snprintf(b, sizeof(b), "Memória RAM: %s GB", gb);
+    SetUtf8Text(g_lblHwRam, b);
+
+    if (g_hwGpuDedicated) {
+        snprintf(b, sizeof(b), "Placa de vídeo: %s — dedicada (%u MB)",
+                 g_hwGpuName, g_hwGpuMemMB);
+        SetUtf8Text(g_lblHwGpu, b);
+    } else if (g_hwIgpuName[0]) {
+        snprintf(b, sizeof(b), "Placa de vídeo: %s (integrada)", g_hwIgpuName);
+        SetUtf8Text(g_lblHwGpu, b);
+    } else {
+        SetUtf8Text(g_lblHwGpu, "Placa de vídeo: não detectada (adaptador básico)");
+    }
+}
+
+static void RefreshRamLabel(void)
+{
+    char total[32], use[32];
+    FormatGB(g_hwRamBytes, total, sizeof(total));
+    FormatGB(g_hwRamBytes * (uint64_t)g_ramPct / 100, use, sizeof(use));
+    {
+        wchar_t w[220];
+        _snwprintf(w, 219,
+            L"Usar até %d%% da RAM (%hs GB, de um total de %hs GB)",
+            g_ramPct, use, total);
+        w[219] = 0;
+        SetWindowTextW(g_lblRamVal, w);
+    }
+}
+
+static void RefreshPrioButtons(void)
+{
+    InvalidateRect(g_btnPrio0, NULL, TRUE);
+    InvalidateRect(g_btnPrio1, NULL, TRUE);
+    InvalidateRect(g_btnPrio2, NULL, TRUE);
+}
+
+static void RefreshGpuButton(void)
+{
+    EnableWindow(g_btnGpu, g_hwGpuDedicated);
+    if (g_hwGpuDedicated) {
+        SetWindowTextW(g_btnGpu,
+            g_gpuOn ? L"\xD83C\xDFAE  Aceleração por GPU: Ativada"
+                    : L"\xD83C\xDFAE  Aceleração por GPU: Desativada");
+        SetWindowTextW(g_lblGpuNote,
+            g_gpuOn ? L"A GPU dedicada detectada será usada na execução dos aplicativos."
+                    : L"A GPU dedicada pode ser ativada para acelerar a execução.");
+    } else {
+        SetWindowTextW(g_btnGpu, L"\xD83C\xDFAE  Aceleração por GPU: Indisponível");
+        /* mensagem exigida quando NÃO há GPU dedicada */
+        SetWindowTextW(g_lblGpuNote,
+                       L"O dispositivo atual não possui uma GPU dedicada");
+    }
+    InvalidateRect(g_btnGpu, NULL, TRUE);
+    InvalidateRect(g_lblGpuNote, NULL, TRUE);
 }
 
 /* ------------------------------------------------------------------ */
@@ -529,6 +742,11 @@ static void ThreadProgress(uint64_t done, uint64_t total, void *user)
 
 static DWORD WINAPI ExtractThread(LPVOID p)
 {
+    /* prioridade de CPU escolhida nas opções de desempenho */
+    SetThreadPriority(GetCurrentThread(),
+                      g_prioSel == 0 ? THREAD_PRIORITY_BELOW_NORMAL :
+                      g_prioSel == 2 ? THREAD_PRIORITY_ABOVE_NORMAL :
+                                       THREAD_PRIORITY_NORMAL);
     ExtractJob *j = (ExtractJob *)p;
     char folder[APK_NAME_LEN + 32], apkCopy[APK_PATH_LEN];
     uint64_t extracted = 0, apkSize = 0;
@@ -664,7 +882,7 @@ static void HandleDrop(HDROP hd)
 }
 
 /* ------------------------------------------------------------------ */
-/* área de arrastar (cores seguem o tema)                              */
+/* área de arrastar                                                    */
 /* ------------------------------------------------------------------ */
 static LRESULT CALLBACK DropAreaProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -731,11 +949,21 @@ static void PaintOwnerButton(const DRAWITEMSTRUCT *d)
     BOOL hot = (d->itemState & ODS_HOTLIGHT) != 0;
     BOOL sel = (d->itemState & ODS_SELECTED) != 0;
 
+    BOOL active = FALSE;
+    if (id == IDC_BTN_PRIO0 && g_prioSel == 0) active = TRUE;
+    if (id == IDC_BTN_PRIO1 && g_prioSel == 1) active = TRUE;
+    if (id == IDC_BTN_PRIO2 && g_prioSel == 2) active = TRUE;
+    if (id == IDC_BTN_GPU && !dis && g_gpuOn)  active = TRUE;
+
     COLORREF face, txt, border;
     if (id == IDC_BTN_INICIAR && !dis) {
         face = g_c.go;
         txt = g_c.goText;
         border = ShiftColor(g_c.go, -40);
+    } else if (active) {
+        face = g_c.accent;
+        txt = RGB(255, 255, 255);
+        border = ShiftColor(g_c.accent, -55);
     } else {
         face = dis ? g_c.btnDisFace : g_c.btnFace;
         txt = dis ? g_c.btnDisText : g_c.btnText;
@@ -762,7 +990,7 @@ static void PaintOwnerButton(const DRAWITEMSTRUCT *d)
 }
 
 /* ------------------------------------------------------------------ */
-/* cabeçalho da lista (owner-draw refletido pelo ListView)             */
+/* cabeçalho da lista (owner-draw refletido)                           */
 /* ------------------------------------------------------------------ */
 static BOOL PaintHeaderItem(const DRAWITEMSTRUCT *d)
 {
@@ -808,7 +1036,6 @@ static void ApplyThemeToLists(void)
 
 static void UpdateThemeLabels(void)
 {
-    /* caminho da imagem (truncado) */
     {
         char disp[200];
         if (g_imagePath[0]) {
@@ -819,9 +1046,7 @@ static void UpdateThemeLabels(void)
         } else {
             snprintf(disp, sizeof(disp), "(nenhuma imagem selecionada)");
         }
-        wchar_t *w = apk_utf8_to_wide(disp);
-        SetWindowTextW(g_lblImgPath, w ? w : L"?");
-        free(w);
+        SetUtf8Text(g_lblImgPath, disp);
     }
     SetTextF(g_lblColorVal, L"Cor atual: #%02X%02X%02X",
              (unsigned)GetRValue(g_customColor),
@@ -848,7 +1073,7 @@ static void ApplyTheme(int id)
 }
 
 /* ------------------------------------------------------------------ */
-/* aba de Temas: ações dos botões                                      */
+/* aba de Temas: ações                                                 */
 /* ------------------------------------------------------------------ */
 static void PickBackgroundImage(void)
 {
@@ -973,8 +1198,22 @@ static void LayoutAll(void)
     MoveCtrl(g_lblTemaAtual, x0,             y0 + DPI(220), W - DPI(10), DPI(20));
 
     /* ---- ABA 4: Opções & Desempenho ---- */
-    MoveCtrl(g_lblOp1, x0, y0 + DPI(4), W, DPI(22));
-    MoveCtrl(g_lblOp2, x0, y0 + DPI(30), W, DPI(20));
+    MoveCtrl(g_lblHwTitle,  x0, y0 + DPI(2),   W, DPI(22));
+    MoveCtrl(g_lblHwCpu,    x0, y0 + DPI(26),  W, DPI(18));
+    MoveCtrl(g_lblHwRam,    x0, y0 + DPI(48),  W, DPI(18));
+    MoveCtrl(g_lblHwGpu,    x0, y0 + DPI(70),  W, DPI(18));
+    MoveCtrl(g_btnRescan,   x0, y0 + DPI(94),  DPI(170), DPI(28));
+    MoveCtrl(g_lblRamTitle, x0, y0 + DPI(140), W, DPI(22));
+    MoveCtrl(g_sliderRam,   x0, y0 + DPI(166), W, DPI(34));
+    MoveCtrl(g_lblRamVal,   x0, y0 + DPI(204), W, DPI(18));
+    MoveCtrl(g_lblPrioTitle, x0, y0 + DPI(236), W, DPI(22));
+    MoveCtrl(g_btnPrio0,    x0,             y0 + DPI(262), DPI(150), DPI(32));
+    MoveCtrl(g_btnPrio1,    x0 + DPI(158),  y0 + DPI(262), DPI(150), DPI(32));
+    MoveCtrl(g_btnPrio2,    x0 + DPI(316),  y0 + DPI(262), DPI(150), DPI(32));
+    MoveCtrl(g_lblGpuTitle, x0, y0 + DPI(312), W, DPI(22));
+    MoveCtrl(g_btnGpu,      x0, y0 + DPI(338), DPI(320), DPI(36));
+    MoveCtrl(g_lblGpuNote,  x0, y0 + DPI(380), W, DPI(18));
+    MoveCtrl(g_lblOpNote,   x0, y0 + DPI(412), W, DPI(18));
 }
 
 static void ShowTab(int idx)
@@ -1008,13 +1247,26 @@ static void ShowTab(int idx)
     ShowWindow(g_lblColorVal,  p2 ? SW_SHOW : SW_HIDE);
     ShowWindow(g_lblTemaAtual, p2 ? SW_SHOW : SW_HIDE);
 
-    ShowWindow(g_lblOp1, p3 ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_lblOp2, p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblHwTitle, p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblHwCpu,   p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblHwRam,   p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblHwGpu,   p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_btnRescan,  p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblRamTitle, p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_sliderRam,  p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblRamVal,  p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblPrioTitle, p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_btnPrio0,   p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_btnPrio1,   p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_btnPrio2,   p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblGpuTitle, p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_btnGpu,     p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblGpuNote, p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblOpNote,  p3 ? SW_SHOW : SW_HIDE);
 }
 
 /* ------------------------------------------------------------------ */
-/* abas (subclasse: pinta TUDO conforme o tema, sem depender do        */
-/* owner-draw do controle — usa os rects reais de cada aba)            */
+/* abas (subclasse: pinta TUDO conforme o tema)                        */
 /* ------------------------------------------------------------------ */
 static LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
                                 UINT_PTR uId, DWORD_PTR ref)
@@ -1041,14 +1293,12 @@ static LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
         RECT rc;
         GetClientRect(h, &rc);
 
-        /* fundo da faixa de abas */
         if (g_themeId == THEME_IMAGE && g_bgMemDC)
             PaintImagePortion(dc, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
                               0, 0, rc.right - rc.left, rc.bottom - rc.top);
         else
             FillRect(dc, &rc, g_panelBrush);
 
-        /* área de conteúdo (display area) + moldura */
         RECT disp = rc;
         TabCtrl_AdjustRect(h, FALSE, &disp);
         if (disp.right > disp.left && disp.bottom > disp.top) {
@@ -1067,7 +1317,6 @@ static LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
             DeleteObject(bb);
         }
 
-        /* botões das abas (desenhados um a um, sem clip do controle) */
         {
             int n = TabCtrl_GetItemCount(h);
             int cur = TabCtrl_GetCurSel(h);
@@ -1129,28 +1378,31 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         LoadSettings();
         if (g_themeId == THEME_IMAGE && !LoadBackgroundImageFromPath())
             g_themeId = THEME_LIGHT;
+        DetectHardware();
+        if (!g_hwGpuDedicated) g_gpuOn = FALSE;
         ComputeThemeColors(g_themeId);
         BuildThemeBrushes();
 
-        /* controle de abas (owner-draw para pintar conforme o tema) */
         g_tab = CreateWindowW(WC_TABCONTROLW, NULL,
                               WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                               0, 0, 10, 10, hwnd, (HMENU)0, NULL, NULL);
         SendMessageW(g_tab, WM_SETFONT, (WPARAM)g_font, TRUE);
         SetWindowSubclass(g_tab, TabProc, 1, 0);
 
-        int i;
-        for (i = 0; i < 4; i++) {
-            TCITEMW ti;
-            memset(&ti, 0, sizeof(ti));
-            ti.mask = TCIF_TEXT;
-            ti.pszText = (LPWSTR)g_tabNames[i];
-            TabCtrl_InsertItem(g_tab, i, &ti);
+        {
+            int i;
+            for (i = 0; i < 4; i++) {
+                TCITEMW ti;
+                memset(&ti, 0, sizeof(ti));
+                ti.mask = TCIF_TEXT;
+                ti.pszText = (LPWSTR)g_tabNames[i];
+                TabCtrl_InsertItem(g_tab, i, &ti);
+            }
         }
 
         /* ABA 1 */
         g_lblParte = MkStatic(hwnd, IDC_LBL_PARTE,
-            L"Parte 3 de 5 (temas, extração e aplicativos salvos)", g_fontSmall);
+            L"Parte 4 de 5 (temas, extração, saves e desempenho)", g_fontSmall);
         g_drop = CreateWindowW(L"APKQuickTesterDropArea", NULL,
                                WS_CHILD | WS_VISIBLE, 0, 0, 10, 10,
                                hwnd, (HMENU)(INT_PTR)IDC_DROP, NULL, NULL);
@@ -1204,14 +1456,43 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_lblColorVal = MkStatic(hwnd, IDC_LBL_COLORVAL, L"Cor atual:", g_fontSmall);
         g_lblTemaAtual = MkStatic(hwnd, IDC_LBL_TEMA_ATUAL, L"Tema atual:", g_font);
 
-        /* ABA 4 */
-        g_lblOp1 = MkStatic(hwnd, IDC_LBL_OP1, L"Nenhuma opção disponível ainda.", g_fontH);
-        g_lblOp2 = MkStatic(hwnd, IDC_LBL_OP2,
-            L"Os ajustes de desempenho chegam nas próximas etapas.", g_fontSmall);
+        /* ABA 4: Opções & Desempenho */
+        g_lblHwTitle = MkStatic(hwnd, IDC_LBL_HW_TITLE,
+            L"Hardware detectado neste computador", g_fontH);
+        g_lblHwCpu = MkStatic(hwnd, IDC_LBL_HW_CPU, L"Processador: detectando...", g_font);
+        g_lblHwRam = MkStatic(hwnd, IDC_LBL_HW_RAM, L"Memória RAM: detectando...", g_font);
+        g_lblHwGpu = MkStatic(hwnd, IDC_LBL_HW_GPU, L"Placa de vídeo: detectando...", g_font);
+        g_btnRescan = MkButton(hwnd, IDC_BTN_HW_RESCAN, L"Detectar novamente", g_font);
+
+        g_lblRamTitle = MkStatic(hwnd, IDC_LBL_RAM_TITLE,
+            L"\xD83E\xDDE0  Limite de consumo de memória RAM", g_fontH);
+        g_sliderRam = CreateWindowW(TRACKBAR_CLASSW, NULL,
+            WS_CHILD | WS_VISIBLE | TBS_HORZ | TBS_AUTOTICKS,
+            0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_SLIDER_RAM, NULL, NULL);
+        SendMessageW(g_sliderRam, TBM_SETRANGEMIN, TRUE, 10);
+        SendMessageW(g_sliderRam, TBM_SETRANGEMAX, TRUE, 100);
+        SendMessageW(g_sliderRam, TBM_SETPAGESIZE, 0, 5);
+        SendMessageW(g_sliderRam, TBM_SETLINESIZE, 0, 1);
+        SendMessageW(g_sliderRam, TBM_SETPOS, TRUE, g_ramPct);
+        g_lblRamVal = MkStatic(hwnd, IDC_LBL_RAM_VAL, L"", g_fontSmall);
+
+        g_lblPrioTitle = MkStatic(hwnd, IDC_LBL_PRIO_TITLE,
+            L"\x26A1  Prioridade de uso do processador", g_fontH);
+        g_btnPrio0 = MkButton(hwnd, IDC_BTN_PRIO0, L"Baixa", g_font);
+        g_btnPrio1 = MkButton(hwnd, IDC_BTN_PRIO1, L"Normal", g_font);
+        g_btnPrio2 = MkButton(hwnd, IDC_BTN_PRIO2, L"Alta", g_font);
+
+        g_lblGpuTitle = MkStatic(hwnd, IDC_LBL_GPU_TITLE,
+            L"\xD83C\xDFAE  Aceleração por GPU", g_fontH);
+        g_btnGpu = MkButton(hwnd, IDC_BTN_GPU, L"\xD83C\xDFAE  Aceleração por GPU", g_font);
+        g_lblGpuNote = MkStatic(hwnd, IDC_LBL_GPU_NOTE, L"", g_font);
+        g_lblOpNote = MkStatic(hwnd, IDC_LBL_OP_NOTE,
+            L"As configurações de desempenho são salvas automaticamente.",
+            g_fontSmall);
 
         LayoutAll();
 
-        /* colunas da lista (depois do layout) */
+        /* colunas da lista */
         {
             LVCOLUMNW c;
             memset(&c, 0, sizeof(c));
@@ -1226,7 +1507,6 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ListView_InsertColumn(g_listApps, 3, &c);
         }
         {
-            /* cabeçalho owner-draw (cores seguem o tema) */
             HWND hdr = ListView_GetHeader(g_listApps);
             int k;
             for (k = 0; k < 4; k++) {
@@ -1240,11 +1520,14 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         SendMessageW(g_tab, TCM_SETCURSEL, 0, 0);
 
-        /* cores do tema aplicadas aos controles já criados */
+        RefreshHwLabels();
+        RefreshRamLabel();
+        RefreshPrioButtons();
+        RefreshGpuButton();
+
         ApplyThemeToLists();
         UpdateThemeLabels();
 
-        /* carrega o que já estava salvo */
         RefreshAppsList();
         RefreshSavesList();
         ShowTab(0);
@@ -1284,6 +1567,17 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             FillRect(dc, &rc, g_bgBrush);
         return 1;
     }
+
+    case WM_HSCROLL:
+        if ((HWND)lp == g_sliderRam) {
+            int pos = (int)SendMessageW(g_sliderRam, TBM_GETPOS, 0, 0);
+            if (pos < 10) pos = 10;
+            if (pos > 100) pos = 100;
+            g_ramPct = pos;
+            RefreshRamLabel();
+            SaveSettings();
+        }
+        return 0;
 
     case WM_COMMAND:
         switch (LOWORD(wp)) {
@@ -1326,32 +1620,35 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                 L"APK Quick Tester", MB_ICONINFORMATION | MB_OK);
                     break;
                 }
-                SavedApp *a = &g_apps[sel];
-                if (!apk_name_is_safe(a->folder)) break;
-                wchar_t msg[1000];
-                _snwprintf(msg, 999,
-                    L"Remover \"%hs\" da lista e apagar TODOS os arquivos extraídos?\n\n"
-                    L"Esta ação não pode ser desfeita.", a->name);
-                msg[999] = 0;
-                if (MessageBoxW(hwnd, msg, L"Remover aplicativo",
-                                MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES)
-                    break;
-                char dir[APK_PATH_LEN];
-                snprintf(dir, sizeof(dir), "%s/%s", g_appsDir, a->folder);
-                apk_rmtree(dir);
-                apk_store_remove(g_datPath, a->folder);
-                if (g_lastFolder[0] && strcmp(g_lastFolder, a->folder) == 0) {
-                    g_lastFolder[0] = 0;
-                    g_lastName[0]   = 0;
-                    EnableWindow(g_btnIniciar, FALSE);
-                    g_dropLoaded = 0;
-                    InvalidateRect(g_drop, NULL, TRUE);
-                    SetTextF(g_lblStatus, L"Nenhum arquivo carregado. Arraste um APK para a área acima.");
-                    SetTextF(g_lblInfo, L"");
+                {
+                    SavedApp *a = &g_apps[sel];
+                    if (!apk_name_is_safe(a->folder)) break;
+                    wchar_t msg[1000];
+                    _snwprintf(msg, 999,
+                        L"Remover \"%hs\" da lista e apagar TODOS os arquivos extraídos?\n\n"
+                        L"Esta ação não pode ser desfeita.", a->name);
+                    msg[999] = 0;
+                    if (MessageBoxW(hwnd, msg, L"Remover aplicativo",
+                                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES)
+                        break;
+                    char dir[APK_PATH_LEN];
+                    snprintf(dir, sizeof(dir), "%s/%s", g_appsDir, a->folder);
+                    apk_rmtree(dir);
+                    apk_store_remove(g_datPath, a->folder);
+                    if (g_lastFolder[0] && strcmp(g_lastFolder, a->folder) == 0) {
+                        g_lastFolder[0] = 0;
+                        g_lastName[0]   = 0;
+                        EnableWindow(g_btnIniciar, FALSE);
+                        InvalidateRect(g_btnIniciar, NULL, TRUE);
+                        g_dropLoaded = 0;
+                        InvalidateRect(g_drop, NULL, TRUE);
+                        SetTextF(g_lblStatus, L"Nenhum arquivo carregado. Arraste um APK para a área acima.");
+                        SetTextF(g_lblInfo, L"");
+                    }
+                    RefreshAppsList();
+                    RefreshSavesList();
+                    SetTextF(g_lblStatus, L"Aplicativo removido: %hs", a->name);
                 }
-                RefreshAppsList();
-                RefreshSavesList();
-                SetTextF(g_lblStatus, L"Aplicativo removido: %hs", a->name);
             }
             break;
         case IDC_BTN_LIGHT:
@@ -1370,6 +1667,33 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case IDC_BTN_COLOR:
             PickCustomColor();
+            break;
+        case IDC_BTN_HW_RESCAN:
+            DetectHardware();
+            if (!g_hwGpuDedicated) g_gpuOn = FALSE;
+            RefreshHwLabels();
+            RefreshRamLabel();
+            RefreshGpuButton();
+            SetTextF(g_lblStatus, L"Hardware detectado novamente.");
+            break;
+        case IDC_BTN_PRIO0:
+        case IDC_BTN_PRIO1:
+        case IDC_BTN_PRIO2:
+            g_prioSel = LOWORD(wp) - IDC_BTN_PRIO0;
+            RefreshPrioButtons();
+            SaveSettings();
+            SetTextF(g_lblStatus,
+                g_prioSel == 0 ? L"Prioridade de CPU: Baixa." :
+                g_prioSel == 2 ? L"Prioridade de CPU: Alta." :
+                                 L"Prioridade de CPU: Normal.");
+            break;
+        case IDC_BTN_GPU:
+            if (!g_hwGpuDedicated) break;
+            g_gpuOn = !g_gpuOn;
+            RefreshGpuButton();
+            SaveSettings();
+            SetTextF(g_lblStatus,
+                g_gpuOn ? L"Aceleração por GPU ativada." : L"Aceleração por GPU desativada.");
             break;
         }
         return 0;
@@ -1430,9 +1754,12 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc = (HDC)wp;
         int id = GetDlgCtrlID((HWND)lp);
         SetBkMode(dc, TRANSPARENT);
-        if (id == IDC_LBL_PARTE || id == IDC_LBL_INFO || id == IDC_LBL_TEMA_HINT ||
-            id == IDC_LBL_OP2 || id == IDC_LBL_SAVES_NOTE || id == IDC_LBL_EMPTY ||
-            id == IDC_LBL_IMGPATH || id == IDC_LBL_COLORVAL)
+        if (id == IDC_LBL_GPU_NOTE) {
+            SetTextColor(dc, g_hwGpuDedicated ? g_c.subtext : RGB(205, 96, 41));
+        } else if (id == IDC_LBL_PARTE || id == IDC_LBL_INFO || id == IDC_LBL_TEMA_HINT ||
+                   id == IDC_LBL_SAVES_NOTE || id == IDC_LBL_EMPTY ||
+                   id == IDC_LBL_IMGPATH || id == IDC_LBL_COLORVAL ||
+                   id == IDC_LBL_RAM_VAL || id == IDC_LBL_OP_NOTE)
             SetTextColor(dc, g_c.subtext);
         else
             SetTextColor(dc, g_c.text);
@@ -1458,16 +1785,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
 {
     (void)hPrev; (void)cmd;
 
-    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) {
-    } /* COM é usado pelo WIC (imagens) e pelo shell */
-
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     SetProcessDPIAware();
     InitCommonControls();
 
-    HDC sdc = GetDC(NULL);
-    g_dpi = (UINT)GetDeviceCaps(sdc, LOGPIXELSX);
-    ReleaseDC(NULL, sdc);
-    if (g_dpi < 96) g_dpi = 96;
+    {
+        HDC sdc = GetDC(NULL);
+        g_dpi = (UINT)GetDeviceCaps(sdc, LOGPIXELSX);
+        ReleaseDC(NULL, sdc);
+        if (g_dpi < 96) g_dpi = 96;
+    }
 
     WNDCLASSW wc;
     memset(&wc, 0, sizeof(wc));
@@ -1488,29 +1815,33 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
     wd.lpszClassName = L"APKQuickTesterDropArea";
     RegisterClassW(&wd);
 
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT wr = { 0, 0, DPI(950), DPI(660) };
-    AdjustWindowRect(&wr, style, FALSE);
+    {
+        DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        RECT wr;
+        wr.left = 0; wr.top = 0;
+        wr.right = DPI(950); wr.bottom = DPI(660);
+        AdjustWindowRect(&wr, style, FALSE);
 
-    HWND hwnd = CreateWindowW(L"APKQuickTesterMain", L"APK Quick Tester",
-                              style, CW_USEDEFAULT, CW_USEDEFAULT,
-                              wr.right - wr.left, wr.bottom - wr.top,
-                              NULL, NULL, hInst, NULL);
+        g_hwnd = CreateWindowW(L"APKQuickTesterMain", L"APK Quick Tester",
+                               style, CW_USEDEFAULT, CW_USEDEFAULT,
+                               wr.right - wr.left, wr.bottom - wr.top,
+                               NULL, NULL, hInst, NULL);
+    }
 
     {
         RECT wa;
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
         RECT rw;
-        GetWindowRect(hwnd, &rw);
+        GetWindowRect(g_hwnd, &rw);
         int ww = rw.right - rw.left, wh = rw.bottom - rw.top;
-        SetWindowPos(hwnd, NULL,
+        SetWindowPos(g_hwnd, NULL,
                      wa.left + ((wa.right - wa.left) - ww) / 2,
                      wa.top  + ((wa.bottom - wa.top) - wh) / 2,
                      0, 0, SWP_NOSIZE | SWP_NOZORDER);
     }
 
-    ShowWindow(hwnd, show);
-    UpdateWindow(hwnd);
+    ShowWindow(g_hwnd, show);
+    UpdateWindow(g_hwnd);
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
