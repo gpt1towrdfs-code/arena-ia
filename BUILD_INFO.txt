@@ -1,0 +1,29 @@
+Phone Webcam Tracker — Build Info
+Generated: 2026-12-22
+
+Artifacts (releases/):
+  - PhoneWebcamTracker.exe    Windows EXE (self-contained single file, x86-64, PE32+)
+  - app-release.apk           Android APK (minSdk 21 / Android 5.0.2, armeabi-v7a only)
+  - assets/overlay.html       OBS browser-source overlay for the Windows app
+
+Target device:
+  - Samsung Galaxy M2, Android 5.0.2, API 21, 32-bit ARMv7 (armeabi-v7a)
+
+Dependencies (verified for Android 5.0 / API 21 / ARMv7):
+  - MediaPipe Solutions (legacy) 0.10.20: hands, facemesh, solution-core
+      (solution-core ships jni/armeabi-v7a; runs on CPU)
+  - AppCompat 1.6.1 (AndroidX, minSdk 21)
+
+APK verification:
+  - Signed with keystore/arena-ia-demo.keystore (alias arenaia, demo)
+  - Contains native libs ONLY under lib/armeabi-v7a (no arm64-v8a)
+  - Bundles MediaPipe tflite models + *_image.binarypb graphs (from the AARs)
+
+Build commands:
+  Windows:  dotnet publish -c Release -r win-x64 --self-contained
+            -p:PublishSingleFile=true -p:EnableWindowsTargeting=true
+            -p:EnableCompressionInSingleFile=true -o ../releases
+  Android:  ./gradlew assembleRelease --no-daemon
+            (app/build/outputs/apk/release/app-release.apk)
+
+See docs/BUILD.md (manual build), docs/PROTOCOL.md (wire protocol), README.md (overview).

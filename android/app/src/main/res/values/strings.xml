@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Phone Webcam Tracker</string>
+
+    <!-- Tabs -->
+    <string name="tab_camera">Câmera</string>
+    <string name="tab_config">Configurações</string>
+
+    <!-- Camera tab -->
+    <string name="camera_front">Câmera Frontal</string>
+    <string name="camera_back">Câmera Traseira</string>
+    <string name="start_stream">Iniciar Stream</string>
+    <string name="stop_stream">Parar Stream</string>
+    <string name="status_idle">Inativo</string>
+    <string name="status_streaming">Transmitindo…</string>
+    <string name="status_no_client">Aguardando conexão do computador…</string>
+    <string name="ip_label">IP (Wi-Fi):</string>
+    <string name="permission_needed">Permissão de câmera necessária</string>
+
+    <!-- Config tab -->
+    <string name="tracking_section">Rastreamento</string>
+    <string name="mode_hands">Apenas Mãos</string>
+    <string name="mode_face">Apenas Rosto</string>
+    <string name="mode_both">Mãos e Rosto</string>
+    <string name="enable_hands">Rastrear mãos</string>
+    <string name="enable_face">Rastrear rosto</string>
+
+    <string name="stream_section">Stream</string>
+    <string name="resolution_label">Resolução</string>
+    <string name="fps_label">FPS</string>
+    <string name="quality_label">Qualidade JPEG</string>
+    <string name="port_label">Porta TCP</string>
+
+    <string name="gestures_section">Mapeamento de Gestos</string>
+    <string name="gestures_hint">Escolha a ação executada no computador para cada gesto.</string>
+    <string name="save_config">Salvar Configuração</string>
+    <string name="config_saved">Configuração salva!</string>
+
+    <string name="actions">
+        Nenhum,Volume +,Volume -,Mute,Play/Pause,Mover cursor,Clicar
+    </string>
+
+    <string-array name="action_labels">
+        <item>Nenhum</item>
+        <item>Volume +</item>
+        <item>Volume -</item>
+        <item>Mute</item>
+        <item>Play/Pause</item>
+        <item>Mover cursor</item>
+        <item>Clicar</item>
+    </string-array>
+</resources>

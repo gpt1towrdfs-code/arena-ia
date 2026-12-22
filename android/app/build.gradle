@@ -1,0 +1,68 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.arenaia.phonewebcamtracker'
+    compileSdk 34
+
+    // Demo signing key (NOT for production). Generated with keytool; passwords
+    // are documented in README.md / docs/BUILD.md so the produced
+    // app-release.apk can be installed directly for testing.
+    signingConfigs {
+        release {
+            def ks = rootProject.file('keystore/arena-ia-demo.keystore')
+            if (ks.exists()) {
+                storeFile ks
+                storePassword 'arenaia123'
+                keyAlias 'arenaia'
+                keyPassword 'arenaia123'
+            }
+        }
+    }
+
+    defaultConfig {
+        applicationId "com.arenaia.phonewebcamtracker"
+        minSdk 21                       // Android 5.0 (Lollipop) — Galaxy M2
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+
+        // 32-bit only: ARMv7 (armeabi-v7a). No arm64-v8a, as required.
+        ndk {
+            abiFilters 'armeabi-v7a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+
+    // MediaPipe legacy solutions — verified compatible with:
+    //  - minSdk 21 / Android 5.0 (Lollipop)
+    //  - armeabi-v7a (32-bit ARMv7): solution-core 0.10.20 ships jni/armeabi-v7a
+    //    (the newer tasks-vision ImageGenerator artifact only ships arm64-v8a,
+    //     which is why the legacy Solutions API is used here).
+    implementation 'com.google.mediapipe:solution-core:0.10.20'
+    implementation 'com.google.mediapipe:hands:0.10.20'
+    implementation 'com.google.mediapipe:facemesh:0.10.20'
+}

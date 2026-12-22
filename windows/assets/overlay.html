@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>Phone Webcam Tracker — OBS Browser Source</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #000; width: 100%; height: 100%; overflow: hidden; }
+    img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  </style>
+</head>
+<body>
+  <img id="frame" alt="" />
+  <script>
+    // Polls the local frame endpoint served by the PhoneWebcamTracker app.
+    // The app bakes the optional hand/face tracking overlay into the JPEG.
+    var img = document.getElementById('frame');
+    function tick() {
+      img.src = '/frame.jpg?t=' + Date.now();
+    }
+    tick();
+    setInterval(tick, 1000 / 24);
+  </script>
+</body>
+</html>
