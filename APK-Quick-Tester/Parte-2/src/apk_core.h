@@ -74,6 +74,7 @@ void apk_sanitize_name(const char *in, char *out, size_t sz); /* nome seguro p/ 
 int  apk_name_is_safe(const char *s);                         /* sem "..", '/', '\' */
 
 /* ---- FS (caminhos UTF-8) ---- */
+FILE *apk_fopen_utf8(const char *path_utf8, const char *mode);  /* fopen com caminho UTF-8 */
 int apk_path_exists(const char *path_utf8);
 int apk_mkdirs(const char *path_utf8);                       /* cria níveis recursivamente */
 int apk_file_size(const char *path_utf8, uint64_t *size_out);

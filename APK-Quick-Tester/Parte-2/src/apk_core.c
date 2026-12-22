@@ -17,6 +17,13 @@
 /* ------------------------------------------------------------------ */
 /* E/S de arquivos com caminhos UTF-8                                  */
 /* ------------------------------------------------------------------ */
+static FILE *core_fopen(const char *path, const char *mode);  /* definido abaixo */
+
+FILE *apk_fopen_utf8(const char *path, const char *mode)
+{
+    return core_fopen(path, mode);
+}
+
 #ifdef _WIN32
 
 #include <windows.h>

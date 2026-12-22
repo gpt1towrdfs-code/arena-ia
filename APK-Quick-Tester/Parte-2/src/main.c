@@ -1,18 +1,16 @@
 /* =====================================================================
-   APK Quick Tester — PARTE 2/5
+   APK Quick Tester — PARTE 3/5
    main.c — interface Win32 (C puro, mingw-w64)
 
-   PARTE 1 (mantida): janela "APK Quick Tester", 4 abas
-     (Carregar APK / Saves & Aplicativos Salvos / Temas / Opções & Desempenho),
-     área de arrastar (drag & drop), mensagens de aviso.
-   PARTE 2 (nova):
-     - botão "Iniciar" abaixo da área de arrastar (começa CINZA/DESATIVADO)
-     - detecção e EXTRAÇÃO do APK solto (com barra de progresso)
-     - Iniciar fica ATIVO quando a extração termina com sucesso
-     - ABA 2 lista os APKs já extraídos/salvos + saves
-       (persistente: aparece de novo ao reabrir o programa)
-     - aviso quando o arquivo solto não é um APK
-     - a execução do APK fica para a Parte 3
+   PARTE 1 (mantida): janela "APK Quick Tester", 4 abas, área de arrastar.
+   PARTE 2 (mantida): botão "Iniciar", extração do APK com progresso,
+     aba Saves & Aplicativos Salvos persistente.
+   PARTE 3 (nova): aba Temas com personalização completa:
+     - ☀ Tema Light  - 🌙 Tema Dark
+     - 🖼 Imagem própria de fundo (bmp/jpg/png/gif via WIC)
+     - 🎨 Cor sólida personalizada (diálogo de cores)
+     - Tudo repintado automaticamente (abas, botões, listas, textos)
+     - Tema salvo em settings.dat e restaurado ao reabrir
    ===================================================================== */
 #ifndef UNICODE
 #define UNICODE
@@ -20,6 +18,8 @@
 #ifndef _UNICODE
 #define _UNICODE
 #endif
+#define _WIN32_WINNT 0x0601
+#define WINVER 0x0601
 #define _CRT_SECURE_NO_WARNINGS
 
 #include <windows.h>
@@ -27,14 +27,15 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <objidl.h>
+#include <wincodec.h>
+#include <commdlg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "apk_core.h"
-
-/* bibliotecas são informadas na linha de link do build.sh */
 
 /* ------------------------------------------------------------------ */
 /* IDs dos controles                                                   */
@@ -56,8 +57,17 @@
 #define IDC_LIST_SAVES      211
 #define IDC_LBL_SAVES_NOTE  212
 
-#define IDC_LBL_TEMA1       301
-#define IDC_LBL_TEMA2       302
+#define IDC_LBL_TEMA_TITLE  300
+#define IDC_LBL_TEMA_HINT   301
+#define IDC_BTN_LIGHT       302
+#define IDC_BTN_DARK        303
+#define IDC_BTN_IMG         304
+#define IDC_BTN_IMGCLEAR    305
+#define IDC_LBL_IMGPATH     306
+#define IDC_BTN_COLOR       307
+#define IDC_LBL_COLORVAL    308
+#define IDC_LBL_TEMA_ATUAL  309
+
 #define IDC_LBL_OP1         401
 #define IDC_LBL_OP2         402
 
@@ -66,20 +76,35 @@
 #define WM_APP_EXTRACT_OK   (WM_APP + 2)
 #define WM_APP_EXTRACT_FAIL (WM_APP + 3)
 
+/* mensagem refletida pelo ListView para o owner-draw do cabeçalho */
+#define OCM_DRAWITEM (WM_DRAWITEM + 0x2000)
+
 typedef struct {
     char apk[APK_PATH_LEN];
     char name[APK_NAME_LEN];
 } ExtractJob;
 
 /* ------------------------------------------------------------------ */
-/* estado global                                                       */
+/* TEMAS                                                               */
 /* ------------------------------------------------------------------ */
+enum { THEME_LIGHT = 0, THEME_DARK = 1, THEME_IMAGE = 2, THEME_COLOR = 3 };
+
+typedef struct {
+    COLORREF bg, panel, text, subtext, accent, border;
+    COLORREF btnFace, btnText, btnDisFace, btnDisText;
+    COLORREF go, goText;
+    int      isDark;
+} ThemeColors;
+
 static HWND  g_hwnd, g_tab, g_drop, g_btnIniciar, g_lblStatus, g_lblInfo, g_prog;
 static HWND  g_lblAppsTitle, g_listApps, g_lblEmpty, g_btnRefresh, g_btnOpen, g_btnRemove;
 static HWND  g_lblSavesTitle, g_listSaves, g_lblSavesNote;
-static HWND  g_lblTema1, g_lblTema2, g_lblOp1, g_lblOp2, g_lblParte;
-static HFONT g_font, g_fontSmall, g_fontH, g_fontBtn, g_fontDrop, g_fontDrop2;
-static HBRUSH g_bgBrush, g_whiteBrush;
+static HWND  g_lblTemaTitle, g_lblTemaHint;
+static HWND  g_btnLight, g_btnDark, g_btnImg, g_btnImgClear, g_lblImgPath;
+static HWND  g_btnColor, g_lblColorVal, g_lblTemaAtual;
+static HWND  g_lblOp1, g_lblOp2, g_lblParte;
+static HFONT g_font, g_fontSmall, g_fontH, g_fontBtn, g_fontDrop, g_fontDrop2, g_fontTabSel;
+static HBRUSH g_bgBrush, g_panelBrush;      /* recriados a cada ApplyTheme */
 
 static UINT  g_dpi = 96;
 static int   DPI(int v) { return v * (int)g_dpi / 96; }
@@ -90,6 +115,252 @@ static HFONT MakeFont(int h, int weight, BOOL italic)
                        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
 }
 
+/* estado do tema */
+static int      g_themeId = THEME_LIGHT;
+static COLORREF g_customColor = RGB(240, 242, 247);
+static char     g_imagePath[APK_PATH_LEN] = { 0 };
+static HBITMAP  g_bgBmp   = NULL;          /* imagem de fundo carregada */
+static HDC      g_bgMemDC = NULL;
+static int      g_bgW = 0, g_bgH = 0;
+static ThemeColors g_c;
+
+static const wchar_t *g_tabNames[4] = {
+    L"Carregar APK", L"Saves & Aplicativos Salvos", L"Temas", L"Opções & Desempenho"
+};
+
+static COLORREF ShiftColor(COLORREF c, int delta)
+{
+    int r = GetRValue(c) + delta, g = GetGValue(c) + delta, b = GetBValue(c) + delta;
+    if (r < 0) r = 0; if (r > 255) r = 255;
+    if (g < 0) g = 0; if (g > 255) g = 255;
+    if (b < 0) b = 0; if (b > 255) b = 255;
+    return RGB(r, g, b);
+}
+
+static void ComputeThemeColors(int id)
+{
+    memset(&g_c, 0, sizeof(g_c));
+    if (id == THEME_DARK) {
+        g_c.bg = RGB(31, 32, 38);
+        g_c.panel = RGB(43, 45, 53);
+        g_c.text = RGB(230, 232, 238);
+        g_c.subtext = RGB(158, 162, 174);
+        g_c.accent = RGB(99, 163, 255);
+        g_c.border = RGB(74, 77, 89);
+        g_c.btnFace = RGB(59, 61, 71);
+        g_c.btnText = RGB(230, 232, 238);
+        g_c.btnDisFace = RGB(48, 50, 58);
+        g_c.btnDisText = RGB(122, 125, 136);
+        g_c.go = RGB(64, 158, 72);
+        g_c.goText = RGB(255, 255, 255);
+        g_c.isDark = 1;
+    } else if (id == THEME_COLOR) {
+        int lum = (GetRValue(g_customColor) * 299 + GetGValue(g_customColor) * 587
+                   + GetBValue(g_customColor) * 114) / 1000;
+        g_c.isDark = lum < 140;
+        g_c.bg = g_customColor;
+        g_c.panel = g_customColor;
+        if (g_c.isDark) {
+            g_c.text = RGB(232, 234, 240);
+            g_c.subtext = RGB(170, 174, 185);
+            g_c.border = ShiftColor(g_customColor, 45);
+            g_c.btnFace = ShiftColor(g_customColor, 25);
+            g_c.btnText = RGB(232, 234, 240);
+            g_c.btnDisFace = ShiftColor(g_customColor, 12);
+            g_c.btnDisText = RGB(130, 133, 144);
+            g_c.accent = RGB(99, 163, 255);
+        } else {
+            g_c.text = RGB(38, 41, 48);
+            g_c.subtext = RGB(95, 99, 110);
+            g_c.border = ShiftColor(g_customColor, -45);
+            g_c.btnFace = ShiftColor(g_customColor, -18);
+            g_c.btnText = RGB(38, 41, 48);
+            g_c.btnDisFace = ShiftColor(g_customColor, 35);
+            g_c.btnDisText = RGB(150, 153, 162);
+            g_c.accent = RGB(37, 99, 235);
+        }
+        g_c.go = RGB(64, 158, 72);
+        g_c.goText = RGB(255, 255, 255);
+    } else {                       /* LIGHT e IMAGE (painel claro p/ legibilidade) */
+        g_c.bg = RGB(243, 244, 247);
+        g_c.panel = RGB(255, 255, 255);
+        g_c.text = RGB(38, 41, 48);
+        g_c.subtext = RGB(112, 115, 126);
+        g_c.accent = RGB(59, 130, 246);
+        g_c.border = RGB(203, 207, 216);
+        g_c.btnFace = RGB(255, 255, 255);
+        g_c.btnText = RGB(38, 41, 48);
+        g_c.btnDisFace = RGB(232, 234, 238);
+        g_c.btnDisText = RGB(160, 163, 172);
+        g_c.go = RGB(72, 160, 80);
+        g_c.goText = RGB(255, 255, 255);
+        g_c.isDark = 0;
+    }
+}
+
+static void BuildThemeBrushes(void)
+{
+    if (g_bgBrush) DeleteObject(g_bgBrush);
+    if (g_panelBrush) DeleteObject(g_panelBrush);
+    g_bgBrush = CreateSolidBrush(g_c.bg);
+    g_panelBrush = CreateSolidBrush(g_c.panel);
+    if (g_tab) SetClassLongPtrW(g_tab, GCLP_HBRBACKGROUND, (LONG_PTR)(INT_PTR)g_panelBrush);
+}
+
+/* ------------------------------------------------------------------ */
+/* imagem de fundo (WIC: bmp/jpg/png/gif/tiff/hdp...)                  */
+/* ------------------------------------------------------------------ */
+static void DestroyBackgroundImage(void)
+{
+    if (g_bgMemDC) { DeleteDC(g_bgMemDC); g_bgMemDC = NULL; }
+    if (g_bgBmp) { DeleteObject(g_bgBmp); g_bgBmp = NULL; }
+    g_bgW = g_bgH = 0;
+}
+
+static BOOL LoadBackgroundImageFromPath(void)
+{
+    DestroyBackgroundImage();
+    if (!g_imagePath[0]) return FALSE;
+
+    wchar_t *wpath = apk_utf8_to_wide(g_imagePath);
+    if (!wpath) return FALSE;
+
+    BOOL ok = FALSE;
+    IWICImagingFactory *fac = NULL;
+    IWICBitmapDecoder *dec = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICFormatConverter *conv = NULL;
+    HBITMAP bmp = NULL;
+    BYTE *bits = NULL;
+
+    HRESULT hr = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                  &IID_IWICImagingFactory, (void **)&fac);
+    if (SUCCEEDED(hr))
+        hr = fac->lpVtbl->CreateDecoderFromFilename(fac, wpath, NULL, GENERIC_READ,
+                                                    WICDecodeMetadataCacheOnDemand, &dec);
+    if (SUCCEEDED(hr))
+        hr = dec->lpVtbl->GetFrame(dec, 0, &frame);
+    if (SUCCEEDED(hr))
+        hr = fac->lpVtbl->CreateFormatConverter(fac, &conv);
+    if (SUCCEEDED(hr))
+        hr = conv->lpVtbl->Initialize(conv, (IWICBitmapSource *)frame,
+                                      &GUID_WICPixelFormat32bppBGRA,
+                                      WICBitmapDitherTypeNone, NULL, 0.0,
+                                      WICBitmapPaletteTypeCustom);
+    if (SUCCEEDED(hr))
+        hr = conv->lpVtbl->GetSize(conv, (UINT *)&g_bgW, (UINT *)&g_bgH);
+    if (SUCCEEDED(hr) && g_bgW > 0 && g_bgH > 0 && g_bgW <= 10000 && g_bgH <= 10000) {
+        BITMAPINFO bmi;
+        memset(&bmi, 0, sizeof(bmi));
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = g_bgW;
+        bmi.bmiHeader.biHeight = -g_bgH;      /* top-down */
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        bmp = CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+        if (bmp && bits) {
+            DWORD stride = (DWORD)((g_bgW * 4 + 3) & ~3);
+            WICRect rc;
+            rc.X = 0; rc.Y = 0; rc.Width = (INT)g_bgW; rc.Height = (INT)g_bgH;
+            hr = conv->lpVtbl->CopyPixels(conv, &rc, stride,
+                                          (UINT)stride * (UINT)g_bgH, bits);
+            if (SUCCEEDED(hr)) {
+                /* compõe transparência sobre branco p/ PNG/GIF com alpha */
+                DWORD total = (DWORD)g_bgW * (DWORD)g_bgH;
+                DWORD i;
+                for (i = 0; i < total; i++) {
+                    BYTE *px = bits + i * 4;
+                    UINT a = px[3];
+                    if (a < 255) {
+                        px[0] = (BYTE)((px[0] * a + 255 * (255 - a)) / 255);
+                        px[1] = (BYTE)((px[1] * a + 255 * (255 - a)) / 255);
+                        px[2] = (BYTE)((px[2] * a + 255 * (255 - a)) / 255);
+                        px[3] = 255;
+                    }
+                }
+                HDC mdc = CreateCompatibleDC(NULL);
+                if (mdc) {
+                    HGDIOBJ old = SelectObject(mdc, bmp);
+                    if (old) {
+                        g_bgMemDC = mdc;
+                        g_bgBmp = bmp;
+                        ok = TRUE;
+                    } else {
+                        DeleteDC(mdc);
+                    }
+                }
+            }
+        }
+    }
+
+    if (conv) conv->lpVtbl->Release(conv);
+    if (frame) frame->lpVtbl->Release(frame);
+    if (dec) dec->lpVtbl->Release(dec);
+    if (fac) fac->lpVtbl->Release(fac);
+    if (!ok && bmp) DeleteObject(bmp);
+    free(wpath);
+    return ok;
+}
+
+/* desenha a porção da imagem que cobre a região (wx,wy,ww,wh) da janela
+   principal no rect de destino (dx,dy,dw,dh) do DC                     */
+static void PaintImagePortion(HDC dst, int dx, int dy, int dw, int dh,
+                              int wx, int wy, int ww, int wh)
+{
+    if (!g_bgMemDC || !g_bgBmp || ww <= 0 || wh <= 0 || dw <= 0 || dh <= 0) return;
+    int sx = (int)((long long)wx * g_bgW / ww);
+    int sy = (int)((long long)wy * g_bgH / wh);
+    int sw = (int)((long long)(wx + dw) * g_bgW / ww) - sx;
+    int sh = (int)((long long)(wy + dh) * g_bgH / wh) - sy;
+    if (sw < 1) sw = 1;
+    if (sh < 1) sh = 1;
+    StretchBlt(dst, dx, dy, dw, dh, g_bgMemDC, sx, sy, sw, sh, SRCCOPY);
+}
+
+/* ------------------------------------------------------------------ */
+/* settings.dat (tema, imagem, cor)                                    */
+/* ------------------------------------------------------------------ */
+static char g_settingsPath[APK_PATH_LEN] = { 0 };
+
+static void SaveSettings(void)
+{
+    if (!g_settingsPath[0]) return;
+    FILE *f = apk_fopen_utf8(g_settingsPath, "wb");
+    if (!f) return;
+    fprintf(f, "theme=%d\n", g_themeId);
+    fprintf(f, "image=%s\n", g_imagePath);
+    fprintf(f, "color=%02X%02X%02X\n",
+            (unsigned)GetRValue(g_customColor),
+            (unsigned)GetGValue(g_customColor),
+            (unsigned)GetBValue(g_customColor));
+    fclose(f);
+}
+
+static void LoadSettings(void)
+{
+    FILE *f = apk_fopen_utf8(g_settingsPath, "rb");
+    if (!f) return;
+    char line[APK_PATH_LEN + 64];
+    while (fgets(line, sizeof(line), f)) {
+        size_t L = strlen(line);
+        while (L > 0 && (line[L-1] == '\n' || line[L-1] == '\r')) line[--L] = 0;
+        unsigned r, g, b;
+        int t;
+        if (sscanf(line, "theme=%d", &t) == 1) {
+            if (t >= THEME_LIGHT && t <= THEME_COLOR) g_themeId = t;
+        } else if (sscanf(line, "color=%2x%2x%2x", &r, &g, &b) == 3) {
+            g_customColor = RGB((int)r, (int)g, (int)b);
+        } else if (strncmp(line, "image=", 6) == 0) {
+            snprintf(g_imagePath, sizeof(g_imagePath), "%s", line + 6);
+        }
+    }
+    fclose(f);
+}
+
+/* ------------------------------------------------------------------ */
+/* estado global (Parte 2)                                             */
+/* ------------------------------------------------------------------ */
 static char    g_dataDir[APK_PATH_LEN], g_appsDir[APK_PATH_LEN], g_savesDir[APK_PATH_LEN], g_datPath[APK_PATH_LEN];
 static SavedApp g_apps[APK_MAX_APPS];
 static int      g_count = 0;
@@ -97,7 +368,7 @@ static volatile LONG g_busy = 0;
 static int           g_lastPct = -1;
 static char     g_lastFolder[APK_NAME_LEN] = { 0 };
 static char     g_lastName[APK_NAME_LEN]   = { 0 };
-static int      g_dropLoaded = 0;   /* muda o texto secundário da área de arrastar */
+static int      g_dropLoaded = 0;
 
 /* ------------------------------------------------------------------ */
 /* helpers de UI                                                       */
@@ -113,7 +384,7 @@ static HWND MkStatic(HWND parent, int id, const wchar_t *text, HFONT f)
 static HWND MkButton(HWND parent, int id, const wchar_t *text, HFONT f)
 {
     HWND h = CreateWindowW(L"Button", text,
-                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                            0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, NULL, NULL);
     SendMessageW(h, WM_SETFONT, (WPARAM)f, TRUE);
     return h;
@@ -137,8 +408,7 @@ static void SetTextF(HWND h, const wchar_t *fmt, ...)
 }
 
 /* ------------------------------------------------------------------ */
-/* pastas de dados:  %LOCALAPPDATA%\APKQuickTester                     */
-/*   apps\  (APKs extraídos)   saves\  (saves dos apps)   apps.dat     */
+/* pastas de dados                                                     */
 /* ------------------------------------------------------------------ */
 static void BuildPaths(void)
 {
@@ -157,7 +427,7 @@ static void BuildPaths(void)
             CoTaskMemFree(p);
         }
     }
-    if (!base[0]) {                            /* último recurso: pasta do .exe */
+    if (!base[0]) {
         wchar_t wexe[MAX_PATH];
         GetModuleFileNameW(NULL, wexe, MAX_PATH);
         char *u8 = apk_wide_to_utf8(wexe);
@@ -170,10 +440,11 @@ static void BuildPaths(void)
         }
     }
 
-    snprintf(g_dataDir,  sizeof(g_dataDir),  "%s/APKQuickTester", base);
-    snprintf(g_appsDir,  sizeof(g_appsDir),  "%s/apps",  g_dataDir);
-    snprintf(g_savesDir, sizeof(g_savesDir), "%s/saves", g_dataDir);
-    snprintf(g_datPath,  sizeof(g_datPath),  "%s/apps.dat", g_dataDir);
+    snprintf(g_dataDir,      sizeof(g_dataDir),      "%s/APKQuickTester", base);
+    snprintf(g_appsDir,      sizeof(g_appsDir),      "%s/apps",  g_dataDir);
+    snprintf(g_savesDir,     sizeof(g_savesDir),     "%s/saves", g_dataDir);
+    snprintf(g_datPath,      sizeof(g_datPath),      "%s/apps.dat", g_dataDir);
+    snprintf(g_settingsPath, sizeof(g_settingsPath), "%s/settings.dat", g_dataDir);
     apk_mkdirs(g_appsDir);
     apk_mkdirs(g_savesDir);
 }
@@ -297,8 +568,7 @@ static int ExtIsApk(const char *s)
     for (p = s; *p; p++)
         if (*p == '.') dot = p;
     if (!dot) return 0;
-    if (_stricmp(dot, ".apk") != 0) return 0;
-    return 1;
+    return _stricmp(dot, ".apk") == 0;
 }
 
 static void BaseFileName(const char *path, char *out, size_t sz)
@@ -324,7 +594,6 @@ static void HandleDrop(HDROP hd)
         char *u8 = apk_wide_to_utf8(wpath);
         if (!u8) continue;
 
-        /* 1) precisa ter extensão .apk */
         if (!ExtIsApk(u8)) {
             wchar_t msg[1300];
             _snwprintf(msg, 1299, L"Arquivo solto, mas não é um .APK:\n%s", wpath);
@@ -336,7 +605,6 @@ static void HandleDrop(HDROP hd)
             continue;
         }
 
-        /* 2) precisa ser um APK de verdade (zip + AndroidManifest.xml) */
         uint64_t sz = 0;
         int rc = apk_validate(u8, &sz);
         if (rc != APK_OK) {
@@ -353,7 +621,6 @@ static void HandleDrop(HDROP hd)
             continue;
         }
 
-        /* 3) uma extração por vez */
         if (InterlockedCompareExchange(&g_busy, 1, 0) != 0) {
             MessageBoxW(g_hwnd,
                         L"Aguarde: já existe uma extração em andamento.",
@@ -362,7 +629,6 @@ static void HandleDrop(HDROP hd)
             continue;
         }
 
-        /* 4) começa a extração */
         char disp[APK_NAME_LEN], folderBase[APK_NAME_LEN];
         BaseFileName(u8, disp, sizeof(disp));
         apk_sanitize_name(disp, folderBase, sizeof(folderBase));
@@ -389,7 +655,7 @@ static void HandleDrop(HDROP hd)
         snprintf(job->name, sizeof(job->name), "%s", folderBase);
         free(u8);
 
-        g_lastPct = -1;                          /* reinicia o progresso */
+        g_lastPct = -1;
         HANDLE th = CreateThread(NULL, 0, ExtractThread, job, 0, NULL);
         if (th) CloseHandle(th);
         else { free(job); g_busy = 0; ShowWindow(g_prog, SW_HIDE); }
@@ -398,7 +664,7 @@ static void HandleDrop(HDROP hd)
 }
 
 /* ------------------------------------------------------------------ */
-/* área de arrastar (classe APKQuickTesterDropArea — fiel à Parte 1)   */
+/* área de arrastar (cores seguem o tema)                              */
 /* ------------------------------------------------------------------ */
 static LRESULT CALLBACK DropAreaProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -408,12 +674,12 @@ static LRESULT CALLBACK DropAreaProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc = BeginPaint(h, &ps);
         RECT rc;
         GetClientRect(h, &rc);
-        FillRect(dc, &rc, g_whiteBrush);
+        FillRect(dc, &rc, g_panelBrush);
         SetBkMode(dc, TRANSPARENT);
 
         RECT rb = rc;
         InflateRect(&rb, -DPI(9), -DPI(9));
-        HPEN pen = CreatePen(PS_DASH, 1, g_dropLoaded ? RGB(90, 160, 90) : RGB(135, 138, 146));
+        HPEN pen = CreatePen(PS_DASH, 1, g_dropLoaded ? g_c.go : g_c.border);
         HPEN oldPen = (HPEN)SelectObject(dc, pen);
         HBRUSH oldBr = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
         Rectangle(dc, rb.left, rb.top, rb.right, rb.bottom);
@@ -425,18 +691,18 @@ static LRESULT CALLBACK DropAreaProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         int cx = (rc.right - rc.left) / 2;
         SetTextAlign(dc, TA_CENTER);
         HFONT of = (HFONT)SelectObject(dc, g_fontDrop);
-        SetTextColor(dc, RGB(55, 58, 66));
+        SetTextColor(dc, g_c.text);
         {
             const wchar_t *s1 = L"Arraste o seu arquivo APK para aqui";
             TextOutW(dc, cx, cy - DPI(46), s1, (int)lstrlenW(s1));
         }
         SelectObject(dc, g_fontDrop2);
         if (g_dropLoaded) {
-            SetTextColor(dc, RGB(70, 140, 70));
+            SetTextColor(dc, g_c.go);
             const wchar_t *s2 = L"APK carregado e extraído com sucesso - o botão Iniciar está ativo";
             TextOutW(dc, cx, cy + DPI(6), s2, (int)lstrlenW(s2));
         } else {
-            SetTextColor(dc, RGB(120, 123, 130));
+            SetTextColor(dc, g_c.subtext);
             const wchar_t *s2 = L"Solte o arquivo para detectar e extrair automaticamente";
             TextOutW(dc, cx, cy + DPI(6), s2, (int)lstrlenW(s2));
         }
@@ -455,11 +721,237 @@ static LRESULT CALLBACK DropAreaProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* ------------------------------------------------------------------ */
-/* layout fixo (janela não redimensionável)                            */
+/* abas (owner-draw)                                                   */
+/* ------------------------------------------------------------------ */
+static void PaintTabItem(const DRAWITEMSTRUCT *d)
+{
+    RECT r = d->rcItem;
+    BOOL sel = (d->itemState & ODS_SELECTED) != 0;
+    FillRect(d->hDC, &r, sel ? g_panelBrush : g_bgBrush);
+    if (sel) {
+        RECT top = r;
+        top.bottom = top.top + DPI(3);
+        HBRUSH ab = CreateSolidBrush(g_c.accent);
+        FillRect(d->hDC, &top, ab);
+        DeleteObject(ab);
+    }
+    SetBkMode(d->hDC, TRANSPARENT);
+    SetTextColor(d->hDC, sel ? g_c.accent : g_c.subtext);
+    SelectObject(d->hDC, sel ? g_fontTabSel : g_font);
+    InflateRect(&r, -DPI(4), -DPI(2));
+    DrawTextW(d->hDC, g_tabNames[d->itemID & 3], -1, &r,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+/* ------------------------------------------------------------------ */
+/* botões (owner-draw)                                                 */
+/* ------------------------------------------------------------------ */
+static void PaintOwnerButton(const DRAWITEMSTRUCT *d)
+{
+    RECT r = d->rcItem;
+    int id = (int)d->CtlID;
+    BOOL dis = (d->itemState & ODS_DISABLED) != 0;
+    BOOL hot = (d->itemState & ODS_HOTLIGHT) != 0;
+    BOOL sel = (d->itemState & ODS_SELECTED) != 0;
+
+    COLORREF face, txt, border;
+    if (id == IDC_BTN_INICIAR && !dis) {
+        face = g_c.go;
+        txt = g_c.goText;
+        border = ShiftColor(g_c.go, -40);
+    } else {
+        face = dis ? g_c.btnDisFace : g_c.btnFace;
+        txt = dis ? g_c.btnDisText : g_c.btnText;
+        border = g_c.border;
+    }
+    if (!dis && hot && !sel) face = ShiftColor(face, g_c.isDark ? 14 : -12);
+    if (!dis && sel)          face = ShiftColor(face, g_c.isDark ? 24 : -28);
+
+    HBRUSH b = CreateSolidBrush(face);
+    FillRect(d->hDC, &r, b);
+    DeleteObject(b);
+    b = CreateSolidBrush(border);
+    FrameRect(d->hDC, &r, b);
+    DeleteObject(b);
+
+    SetBkMode(d->hDC, TRANSPARENT);
+    SetTextColor(d->hDC, txt);
+    SelectObject(d->hDC, id == IDC_BTN_INICIAR ? g_fontBtn : g_font);
+    InflateRect(&r, -DPI(4), 0);
+    wchar_t buf[128];
+    int n = GetWindowTextW(d->hwndItem, buf, 128);
+    DrawTextW(d->hDC, buf, n, &r,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+/* ------------------------------------------------------------------ */
+/* cabeçalho da lista (owner-draw refletido pelo ListView)             */
+/* ------------------------------------------------------------------ */
+static BOOL PaintHeaderItem(const DRAWITEMSTRUCT *d)
+{
+    if (d->CtlType != ODT_HEADER) return FALSE;
+    wchar_t buf[128];
+    HDITEMW it;
+    memset(&it, 0, sizeof(it));
+    it.mask = HDI_TEXT;
+    it.pszText = buf;
+    it.cchTextMax = 128;
+    if (!Header_GetItem(d->hwndItem, d->itemID, &it)) return FALSE;
+    RECT r = d->rcItem;
+    FillRect(d->hDC, &r, g_panelBrush);
+    SetBkMode(d->hDC, TRANSPARENT);
+    SetTextColor(d->hDC, g_c.text);
+    SelectObject(d->hDC, g_font);
+    RECT rt = r;
+    rt.left += DPI(6);
+    rt.right -= DPI(6);
+    DrawTextW(d->hDC, buf, -1, &rt,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    RECT sep = r;
+    sep.left = sep.right - DPI(1);
+    HBRUSH b = CreateSolidBrush(g_c.border);
+    FillRect(d->hDC, &sep, b);
+    DeleteObject(b);
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* aplicação do tema                                                   */
+/* ------------------------------------------------------------------ */
+static void ApplyThemeToLists(void)
+{
+    ListView_SetTextColor(g_listApps, g_c.text);
+    ListView_SetTextBkColor(g_listApps, g_c.panel);
+    ListView_SetBkColor(g_listApps, g_c.panel);
+    InvalidateRect(g_listApps, NULL, TRUE);
+    InvalidateRect(g_listSaves, NULL, TRUE);
+    SendMessageW(g_prog, PBM_SETBARCOLOR, 0, (LPARAM)g_c.accent);
+    SendMessageW(g_prog, PBM_SETBKCOLOR, 0, (LPARAM)g_c.panel);
+}
+
+static void UpdateThemeLabels(void)
+{
+    /* caminho da imagem (truncado) */
+    {
+        char disp[200];
+        if (g_imagePath[0]) {
+            if (strlen(g_imagePath) > 180)
+                snprintf(disp, sizeof(disp), "%s...", g_imagePath);
+            else
+                snprintf(disp, sizeof(disp), "%s", g_imagePath);
+        } else {
+            snprintf(disp, sizeof(disp), "(nenhuma imagem selecionada)");
+        }
+        wchar_t *w = apk_utf8_to_wide(disp);
+        SetWindowTextW(g_lblImgPath, w ? w : L"?");
+        free(w);
+    }
+    SetTextF(g_lblColorVal, L"Cor atual: #%02X%02X%02X",
+             (unsigned)GetRValue(g_customColor),
+             (unsigned)GetGValue(g_customColor),
+             (unsigned)GetBValue(g_customColor));
+    static const wchar_t *names[4] = {
+        L"Tema atual: Light (claro)", L"Tema atual: Dark (escuro)",
+        L"Tema atual: Imagem personalizada", L"Tema atual: Cor personalizada"
+    };
+    SetWindowTextW(g_lblTemaAtual, names[g_themeId & 3]);
+}
+
+static void ApplyTheme(int id)
+{
+    g_themeId = id;
+    ComputeThemeColors(id);
+    BuildThemeBrushes();
+    ApplyThemeToLists();
+    UpdateThemeLabels();
+    SaveSettings();
+    if (g_hwnd)
+        RedrawWindow(g_hwnd, NULL, NULL,
+                     RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_FRAME);
+}
+
+/* ------------------------------------------------------------------ */
+/* aba de Temas: ações dos botões                                      */
+/* ------------------------------------------------------------------ */
+static void PickBackgroundImage(void)
+{
+    wchar_t file[1024];
+    file[0] = 0;
+    OPENFILENAMEW o;
+    memset(&o, 0, sizeof(o));
+    o.lStructSize = sizeof(o);
+    o.hwndOwner = g_hwnd;
+    o.lpstrFilter = L"Imagens (bmp, jpg, png, gif)\0*.bmp;*.jpg;*.jpeg;*.png;*.gif\0Todos os arquivos\0*.*\0";
+    o.lpstrFile = file;
+    o.nMaxFile = 1024;
+    o.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    if (!GetOpenFileNameW(&o)) return;
+
+    char *u8 = apk_wide_to_utf8(file);
+    if (!u8) return;
+    snprintf(g_imagePath, sizeof(g_imagePath), "%s", u8);
+    free(u8);
+
+    if (LoadBackgroundImageFromPath()) {
+        ApplyTheme(THEME_IMAGE);
+        SetTextF(g_lblStatus, L"Imagem de fundo aplicada: %hs", g_imagePath);
+    } else {
+        g_imagePath[0] = 0;
+        SaveSettings();
+        UpdateThemeLabels();
+        MessageBoxW(g_hwnd,
+                    L"Não foi possível carregar essa imagem.\n"
+                    L"Formatos suportados: bmp, jpg, jpeg, png, gif.",
+                    L"APK Quick Tester", MB_ICONWARNING | MB_OK);
+    }
+}
+
+static void ClearBackgroundImage(void)
+{
+    DestroyBackgroundImage();
+    g_imagePath[0] = 0;
+    if (g_themeId == THEME_IMAGE) {
+        ApplyTheme(THEME_LIGHT);
+    } else {
+        SaveSettings();
+        UpdateThemeLabels();
+        RedrawWindow(g_hwnd, NULL, NULL,
+                     RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW | RDW_FRAME);
+    }
+    SetTextF(g_lblStatus, L"Imagem de fundo removida.");
+}
+
+static void PickCustomColor(void)
+{
+    static COLORREF cust[16];
+    static int init = 0;
+    if (!init) {
+        int i;
+        for (i = 0; i < 16; i++) cust[i] = RGB(255, 255, 255);
+        init = 1;
+    }
+    CHOOSECOLORW cc;
+    memset(&cc, 0, sizeof(cc));
+    cc.lStructSize = sizeof(cc);
+    cc.hwndOwner = g_hwnd;
+    cc.rgbResult = g_customColor;
+    cc.lpCustColors = cust;
+    cc.Flags = CC_FULLOPEN | CC_ANYCOLOR;
+    if (ChooseColorW(&cc)) {
+        g_customColor = cc.rgbResult;
+        ApplyTheme(THEME_COLOR);
+        SetTextF(g_lblStatus, L"Cor de fundo aplicada: #%02X%02X%02X",
+                 (unsigned)GetRValue(g_customColor),
+                 (unsigned)GetGValue(g_customColor),
+                 (unsigned)GetBValue(g_customColor));
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* layout                                                              */
 /* ------------------------------------------------------------------ */
 static void LayoutAll(void)
 {
-    /* posiciona o TabControl ocupando o cliente (abas com tamanho automático) */
     MoveCtrl(g_tab, 10, 34, 930, 614);
 
     RECT rt;
@@ -492,8 +984,16 @@ static void LayoutAll(void)
     MoveCtrl(g_lblSavesNote, x0, by + DPI(190), W, DPI(20));
 
     /* ---- ABA 3: Temas ---- */
-    MoveCtrl(g_lblTema1, x0, y0 + DPI(4), W, DPI(22));
-    MoveCtrl(g_lblTema2, x0, y0 + DPI(30), W, DPI(20));
+    MoveCtrl(g_lblTemaTitle, x0, y0 + DPI(2), W, DPI(22));
+    MoveCtrl(g_lblTemaHint,  x0, y0 + DPI(26), W, DPI(18));
+    MoveCtrl(g_btnLight,     x0,             y0 + DPI(52),  DPI(190), DPI(36));
+    MoveCtrl(g_btnDark,      x0 + DPI(198),  y0 + DPI(52),  DPI(190), DPI(36));
+    MoveCtrl(g_btnImg,       x0,             y0 + DPI(102), DPI(230), DPI(34));
+    MoveCtrl(g_btnImgClear,  x0 + DPI(238),  y0 + DPI(102), DPI(170), DPI(34));
+    MoveCtrl(g_lblImgPath,   x0,             y0 + DPI(142), W - DPI(10), DPI(18));
+    MoveCtrl(g_btnColor,     x0,             y0 + DPI(172), DPI(230), DPI(34));
+    MoveCtrl(g_lblColorVal,  x0 + DPI(238),  y0 + DPI(180), DPI(300), DPI(18));
+    MoveCtrl(g_lblTemaAtual, x0,             y0 + DPI(220), W - DPI(10), DPI(20));
 
     /* ---- ABA 4: Opções & Desempenho ---- */
     MoveCtrl(g_lblOp1, x0, y0 + DPI(4), W, DPI(22));
@@ -520,10 +1020,64 @@ static void ShowTab(int idx)
     ShowWindow(g_listSaves,     p1 ? SW_SHOW : SW_HIDE);
     ShowWindow(g_lblSavesNote,  p1 ? SW_SHOW : SW_HIDE);
 
-    ShowWindow(g_lblTema1, p2 ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_lblTema2, p2 ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_lblOp1,   p3 ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_lblOp2,   p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblTemaTitle, p2 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblTemaHint,  p2 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_btnLight,     p2 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_btnDark,      p2 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_btnImg,       p2 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_btnImgClear,  p2 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblImgPath,   p2 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_btnColor,     p2 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblColorVal,  p2 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblTemaAtual, p2 ? SW_SHOW : SW_HIDE);
+
+    ShowWindow(g_lblOp1, p3 ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_lblOp2, p3 ? SW_SHOW : SW_HIDE);
+}
+
+/* ------------------------------------------------------------------ */
+/* abas (subclasse: fundo conforme o tema)                             */
+/* ------------------------------------------------------------------ */
+static LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
+                                UINT_PTR uId, DWORD_PTR ref)
+{
+    (void)uId; (void)ref;
+    switch (msg) {
+    case WM_ERASEBKGND: {
+        HDC dc = (HDC)wp;
+        RECT rc;
+        GetClientRect(h, &rc);
+        if (g_themeId == THEME_IMAGE && g_bgMemDC) {
+            POINT pt = { 0, 0 };
+            MapWindowPoints(h, g_hwnd, &pt, 1);
+            PaintImagePortion(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                              pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top);
+        } else {
+            FillRect(dc, &rc, g_panelBrush);
+        }
+        return 1;
+    }
+    case WM_PAINT: {
+        LRESULT r = DefSubclassProc(h, msg, wp, lp);
+        if (g_themeId == THEME_IMAGE && g_bgMemDC) {
+            RECT disp;
+            GetClientRect(h, &disp);
+            TabCtrl_AdjustRect(h, FALSE, &disp);
+            if (disp.right > disp.left && disp.bottom > disp.top) {
+                HDC dc = GetDC(h);
+                POINT pt;
+                pt.x = disp.left; pt.y = disp.top;
+                MapWindowPoints(h, g_hwnd, &pt, 1);
+                PaintImagePortion(dc, disp.left, disp.top,
+                                  disp.right - disp.left, disp.bottom - disp.top,
+                                  pt.x, pt.y, disp.right - disp.left, disp.bottom - disp.top);
+                ReleaseDC(h, dc);
+            }
+        }
+        return r;
+    }
+    }
+    return DefSubclassProc(h, msg, wp, lp);
 }
 
 /* ------------------------------------------------------------------ */
@@ -534,50 +1088,51 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_CREATE: {
         g_hwnd = hwnd;
-        g_bgBrush   = CreateSolidBrush(RGB(243, 244, 247));
-        g_whiteBrush= CreateSolidBrush(RGB(255, 255, 255));
         g_font      = MakeFont(13, FW_NORMAL,   FALSE);
         g_fontSmall = MakeFont(11, FW_NORMAL,   FALSE);
         g_fontH     = MakeFont(15, FW_SEMIBOLD, FALSE);
         g_fontBtn   = MakeFont(14, FW_SEMIBOLD, FALSE);
         g_fontDrop  = MakeFont(16, FW_SEMIBOLD, FALSE);
         g_fontDrop2 = MakeFont(11, FW_NORMAL,   FALSE);
+        g_fontTabSel= MakeFont(13, FW_SEMIBOLD, FALSE);
 
         BuildPaths();
+        LoadSettings();
+        if (g_themeId == THEME_IMAGE && !LoadBackgroundImageFromPath())
+            g_themeId = THEME_LIGHT;
+        ComputeThemeColors(g_themeId);
+        BuildThemeBrushes();
 
-        /* controle de abas */
+        /* controle de abas (owner-draw para pintar conforme o tema) */
         g_tab = CreateWindowW(WC_TABCONTROLW, NULL,
-                              WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                              WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_OWNERDRAWFIXED,
                               0, 0, 10, 10, hwnd, (HMENU)0, NULL, NULL);
         SendMessageW(g_tab, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SetWindowSubclass(g_tab, TabProc, 1, 0);
 
-        static const wchar_t *tabs[4] = {
-            L"Carregar APK", L"Saves & Aplicativos Salvos", L"Temas", L"Opções & Desempenho"
-        };
         int i;
         for (i = 0; i < 4; i++) {
             TCITEMW ti;
             memset(&ti, 0, sizeof(ti));
             ti.mask = TCIF_TEXT;
-            ti.pszText = (LPWSTR)tabs[i];
+            ti.pszText = (LPWSTR)g_tabNames[i];
             TabCtrl_InsertItem(g_tab, i, &ti);
         }
 
         /* ABA 1 */
         g_lblParte = MkStatic(hwnd, IDC_LBL_PARTE,
-            L"Parte 2 de 5 (extrai o APK, salva os aplicativos e ativa o botão Iniciar)",
-            g_fontSmall);
+            L"Parte 3 de 5 (temas, extração e aplicativos salvos)", g_fontSmall);
         g_drop = CreateWindowW(L"APKQuickTesterDropArea", NULL,
                                WS_CHILD | WS_VISIBLE, 0, 0, 10, 10,
                                hwnd, (HMENU)(INT_PTR)IDC_DROP, NULL, NULL);
         DragAcceptFiles(g_drop, TRUE);
-        DragAcceptFiles(hwnd, TRUE);                 /* soltar em qualquer lugar da janela */
+        DragAcceptFiles(hwnd, TRUE);
         g_btnIniciar = MkButton(hwnd, IDC_BTN_INICIAR, L"Iniciar", g_fontBtn);
-        EnableWindow(g_btnIniciar, FALSE);           /* começa CINZA e DESATIVADO */
+        EnableWindow(g_btnIniciar, FALSE);
         g_lblStatus = MkStatic(hwnd, IDC_LBL_STATUS,
             L"Nenhum arquivo solto ainda. Arraste um APK para a área acima.", g_fontH);
         g_lblInfo = MkStatic(hwnd, IDC_LBL_INFO,
-            L"Aguardando as próximas etapas (extrair/executar o APK).", g_fontSmall);
+            L"Aguardando as próximas etapas (executar o APK).", g_fontSmall);
         g_prog = CreateWindowW(PROGRESS_CLASSW, NULL,
                                WS_CHILD | PBS_SMOOTH, 0, 0, 10, 10,
                                hwnd, (HMENU)(INT_PTR)IDC_PROGRESS, NULL, NULL);
@@ -602,20 +1157,32 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_LIST_SAVES, NULL, NULL);
         SendMessageW(g_listSaves, WM_SETFONT, (WPARAM)g_font, TRUE);
         g_lblSavesNote = MkStatic(hwnd, IDC_LBL_SAVES_NOTE,
-            L"Área reservada. Os saves aparecem aqui nas próximas partes (extrair/executar o APK).",
+            L"Área reservada. Os saves aparecem aqui nas próximas partes.",
             g_fontSmall);
 
-        /* ABA 3 / ABA 4 (fiéis à Parte 1) */
-        g_lblTema1 = MkStatic(hwnd, IDC_LBL_TEMA1, L"Nenhum tema aplicado ainda.", g_fontH);
-        g_lblTema2 = MkStatic(hwnd, IDC_LBL_TEMA2,
-            L"A personalização do visual chega na Parte 3.", g_fontSmall);
+        /* ABA 3: Temas */
+        g_lblTemaTitle = MkStatic(hwnd, IDC_LBL_TEMA_TITLE, L"Temas", g_fontH);
+        g_lblTemaHint = MkStatic(hwnd, IDC_LBL_TEMA_HINT,
+            L"Escolha a aparência do programa. A opção fica salva para as próximas vezes.",
+            g_fontSmall);
+        g_btnLight = MkButton(hwnd, IDC_BTN_LIGHT, L"\x2600  Tema Light (claro)", g_font);
+        g_btnDark  = MkButton(hwnd, IDC_BTN_DARK,  L"\xD83C\xDF19  Tema Dark (escuro)", g_font);
+        g_btnImg   = MkButton(hwnd, IDC_BTN_IMG,   L"\xD83D\xDFBC  Escolher imagem...", g_font);
+        g_btnImgClear = MkButton(hwnd, IDC_BTN_IMGCLEAR, L"Remover imagem", g_font);
+        g_lblImgPath = MkStatic(hwnd, IDC_LBL_IMGPATH,
+            L"(nenhuma imagem selecionada)", g_fontSmall);
+        g_btnColor = MkButton(hwnd, IDC_BTN_COLOR, L"\xD83C\xDFA8  Escolher cor...", g_font);
+        g_lblColorVal = MkStatic(hwnd, IDC_LBL_COLORVAL, L"Cor atual:", g_fontSmall);
+        g_lblTemaAtual = MkStatic(hwnd, IDC_LBL_TEMA_ATUAL, L"Tema atual:", g_font);
+
+        /* ABA 4 */
         g_lblOp1 = MkStatic(hwnd, IDC_LBL_OP1, L"Nenhuma opção disponível ainda.", g_fontH);
         g_lblOp2 = MkStatic(hwnd, IDC_LBL_OP2,
             L"Os ajustes de desempenho chegam nas próximas etapas.", g_fontSmall);
 
         LayoutAll();
 
-        /* colunas da lista (depois do layout, com a lista já dimensionada) */
+        /* colunas da lista (depois do layout) */
         {
             LVCOLUMNW c;
             memset(&c, 0, sizeof(c));
@@ -630,13 +1197,25 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ListView_InsertColumn(g_listApps, 3, &c);
         }
         {
-            /* garante a fonte do cabeçalho da lista */
-            HWND hdr = (HWND)SendMessageW(g_listApps, LVM_GETHEADER, 0, 0);
-            if (hdr) SendMessageW(hdr, WM_SETFONT, (WPARAM)g_font, TRUE);
+            /* cabeçalho owner-draw (cores seguem o tema) */
+            HWND hdr = ListView_GetHeader(g_listApps);
+            int k;
+            for (k = 0; k < 4; k++) {
+                HDITEMW it;
+                memset(&it, 0, sizeof(it));
+                it.mask = HDI_FORMAT;
+                Header_GetItem(hdr, k, &it);
+                it.fmt |= HDF_OWNERDRAW;
+                Header_SetItem(hdr, k, &it);
+            }
         }
         SendMessageW(g_tab, TCM_SETCURSEL, 0, 0);
 
-        /* carrega o que já estava salvo (abas persistentes entre execuções) */
+        /* cores do tema aplicadas aos controles já criados */
+        ApplyThemeToLists();
+        UpdateThemeLabels();
+
+        /* carrega o que já estava salvo */
         RefreshAppsList();
         RefreshSavesList();
         ShowTab(0);
@@ -645,8 +1224,11 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_NOTIFY: {
         NMHDR *nm = (NMHDR *)lp;
-        if (nm->hwndFrom == g_tab && nm->code == TCN_SELCHANGE)
-            ShowTab(TabCtrl_GetCurSel(g_tab));
+        if (nm->hwndFrom == g_tab && nm->code == TCN_SELCHANGE) {
+            int idx = TabCtrl_GetCurSel(g_tab);
+            ShowTab(idx);
+            InvalidateRect(g_tab, NULL, TRUE);
+        }
         break;
     }
 
@@ -654,15 +1236,36 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HandleDrop((HDROP)wp);
         return 0;
 
+    case WM_DRAWITEM: {
+        const DRAWITEMSTRUCT *d = (const DRAWITEMSTRUCT *)lp;
+        if (d->CtlType == ODT_TAB)       { PaintTabItem(d);    return TRUE; }
+        if (d->CtlType == ODT_BUTTON)    { PaintOwnerButton(d); return TRUE; }
+        break;
+    }
+
+    case OCM_DRAWITEM:
+        return PaintHeaderItem((const DRAWITEMSTRUCT *)lp) ? TRUE : 0;
+
+    case WM_ERASEBKGND: {
+        HDC dc = (HDC)wp;
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        if (g_themeId == THEME_IMAGE && g_bgMemDC)
+            PaintImagePortion(dc, 0, 0, rc.right, rc.bottom, 0, 0, rc.right, rc.bottom);
+        else
+            FillRect(dc, &rc, g_bgBrush);
+        return 1;
+    }
+
     case WM_COMMAND:
         switch (LOWORD(wp)) {
         case IDC_BTN_INICIAR:
             if (!IsWindowEnabled(g_btnIniciar)) break;
-            SetTextF(g_lblStatus, L"Iniciar: execução do APK chega na Parte 3.");
+            SetTextF(g_lblStatus, L"Iniciar: execução do APK chega nas próximas partes.");
             {
                 wchar_t msg[1400];
                 _snwprintf(msg, 1399,
-                    L"A execução do APK será implementada na Parte 3.\n\n"
+                    L"A execução do APK será implementada em uma das próximas partes.\n\n"
                     L"APK carregado: %hs\nPasta extraída: %hs\\%hs\n\n"
                     L"Tudo pronto: o APK já está detectado, extraído e salvo.",
                     g_lastName, g_appsDir, g_lastFolder);
@@ -723,6 +1326,23 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 SetTextF(g_lblStatus, L"Aplicativo removido: %hs", a->name);
             }
             break;
+        case IDC_BTN_LIGHT:
+            ApplyTheme(THEME_LIGHT);
+            SetTextF(g_lblStatus, L"Tema aplicado: Light (claro).");
+            break;
+        case IDC_BTN_DARK:
+            ApplyTheme(THEME_DARK);
+            SetTextF(g_lblStatus, L"Tema aplicado: Dark (escuro).");
+            break;
+        case IDC_BTN_IMG:
+            PickBackgroundImage();
+            break;
+        case IDC_BTN_IMGCLEAR:
+            ClearBackgroundImage();
+            break;
+        case IDC_BTN_COLOR:
+            PickCustomColor();
+            break;
         }
         return 0;
 
@@ -739,7 +1359,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             snprintf(g_lastFolder, sizeof(g_lastFolder), "%s", a->folder);
             snprintf(g_lastName,   sizeof(g_lastName),   "%s", a->name);
             if (g_count < APK_MAX_APPS) {
-                g_apps[g_count] = *a;      /* guarda o novo aplicativo */
+                g_apps[g_count] = *a;
                 AddAppRow(g_count);
                 g_count++;
             }
@@ -751,9 +1371,10 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_lastPct = -1;
         g_dropLoaded = 1;
         InvalidateRect(g_drop, NULL, TRUE);
-        EnableWindow(g_btnIniciar, TRUE);            /* ATIVA o botão */
+        EnableWindow(g_btnIniciar, TRUE);
+        InvalidateRect(g_btnIniciar, NULL, TRUE);
         SetTextF(g_lblStatus,
-            L"APK extraído com sucesso! O botão Iniciar está ativo (executar na Parte 3).");
+            L"APK extraído com sucesso! O botão Iniciar está ativo (executar nas próximas partes).");
         {
             char full[APK_PATH_LEN];
             snprintf(full, sizeof(full), "%s/%s", g_appsDir, g_lastFolder);
@@ -781,13 +1402,21 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc = (HDC)wp;
         int id = GetDlgCtrlID((HWND)lp);
         SetBkMode(dc, TRANSPARENT);
-        if (id == IDC_LBL_PARTE || id == IDC_LBL_INFO || id == IDC_LBL_TEMA2 ||
-            id == IDC_LBL_OP2 || id == IDC_LBL_SAVES_NOTE || id == IDC_LBL_EMPTY)
-            SetTextColor(dc, RGB(112, 114, 120));
+        if (id == IDC_LBL_PARTE || id == IDC_LBL_INFO || id == IDC_LBL_TEMA_HINT ||
+            id == IDC_LBL_OP2 || id == IDC_LBL_SAVES_NOTE || id == IDC_LBL_EMPTY ||
+            id == IDC_LBL_IMGPATH || id == IDC_LBL_COLORVAL)
+            SetTextColor(dc, g_c.subtext);
         else
-            SetTextColor(dc, RGB(45, 47, 55));
-        return (LRESULT)g_bgBrush;
+            SetTextColor(dc, g_c.text);
+        if (g_themeId == THEME_IMAGE && g_bgMemDC)
+            return (LRESULT)GetStockObject(NULL_BRUSH);
+        return (LRESULT)g_panelBrush;
     }
+
+    case WM_CTLCOLORLISTBOX:
+        SetBkMode((HDC)wp, TRANSPARENT);
+        SetTextColor((HDC)wp, g_c.text);
+        return (LRESULT)g_panelBrush;
 
     case WM_DESTROY:
         PostQuitMessage(0);
@@ -800,6 +1429,9 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
 {
     (void)hPrev; (void)cmd;
+
+    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) {
+    } /* COM é usado pelo WIC (imagens) e pelo shell */
 
     SetProcessDPIAware();
     InitCommonControls();
@@ -837,7 +1469,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
                               wr.right - wr.left, wr.bottom - wr.top,
                               NULL, NULL, hInst, NULL);
 
-    /* centraliza */
     {
         RECT wa;
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
@@ -850,7 +1481,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
                      0, 0, SWP_NOSIZE | SWP_NOZORDER);
     }
 
-    /* o SDK de janelas padrão; o loop de mensagens roda abaixo */
     ShowWindow(hwnd, show);
     UpdateWindow(hwnd);
 
@@ -859,5 +1489,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
+    CoUninitialize();
     return 0;
 }
