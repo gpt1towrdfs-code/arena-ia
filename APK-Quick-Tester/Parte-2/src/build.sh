@@ -37,11 +37,19 @@ CFLAGS="-O2 -Wall -Wextra -municode -mwindows -I."
 echo "==> linkando"
 RES=""
 [ -f app_res.o ] && RES="app_res.o"
-"$CC" $CFLAGS -o "../APK Quick Tester.exe" \
-    main.o apk_core.o miniz.o $RES \
-    -lcomctl32 -lshell32 -lole32 -luuid -lgdi32 -luser32 -lcomdlg32 -lwindowscodecs -ldxgi -lwininet
+LIBS="-lcomctl32 -lshell32 -lole32 -luuid -lgdi32 -luser32 -lcomdlg32 -lwindowscodecs -ldxgi -lwininet"
+
+# versão normal (GUI)
+"$CC" $CFLAGS -Wl,--subsystem,windows -o "../APK Quick Tester.exe" \
+    main.o apk_core.o miniz.o $RES $LIBS
+
+# versão de diagnóstico (console: mostra crash na tela + log em arquivo)
+DFLAGS="-O2 -Wall -Wextra -municode -fms-extensions -DAPKQT_DIAG -I."
+"$CC" $DFLAGS -c main.c -o main_diag.o
+"$CC" $DFLAGS -Wl,--subsystem,console -o "../APK Quick Tester - Diagnostico.exe" \
+    main_diag.o apk_core.o miniz.o $RES $LIBS
 
 echo "==> limpando objetos"
-rm -f main.o apk_core.o miniz.o app_res.o
+rm -f main.o main_diag.o apk_core.o miniz.o app_res.o
 
-echo "OK: ../APK Quick Tester.exe gerado"
+echo "OK: gerados ../APK Quick Tester.exe e ../APK Quick Tester - Diagnostico.exe"

@@ -154,6 +154,7 @@ static ThemeColors g_c;
 /* estado geral (Partes 1/2) */
 static char    g_dataDir[APK_PATH_LEN], g_appsDir[APK_PATH_LEN], g_savesDir[APK_PATH_LEN], g_datPath[APK_PATH_LEN];
 static char    g_settingsPath[APK_PATH_LEN] = { 0 };
+static char    g_logPath[APK_PATH_LEN] = { 0 };
 static SavedApp g_apps[APK_MAX_APPS];
 static int      g_count = 0;
 static volatile LONG g_busy = 0;
@@ -196,6 +197,53 @@ static const wchar_t *g_tabNames[4] = {
 /* ------------------------------------------------------------------ */
 /* helpers básicos                                                     */
 /* ------------------------------------------------------------------ */
+/* registro de eventos em %LOCALAPPDATA%\APKQuickTester\log.txt
+   (para diagnóstico remoto: tudo que o programa faz fica registrado)  */
+static void LogFW(const wchar_t *fmt, ...)
+{
+    wchar_t buf[1200];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnwprintf(buf, 1199, fmt, ap);
+    va_end(ap);
+    buf[1199] = 0;
+
+    if (g_logPath[0]) {
+        FILE *f = apk_fopen_utf8(g_logPath, "a");
+        if (f) {
+            time_t now = time(NULL);
+            char ts[40];
+            strftime(ts, sizeof(ts), "%d/%m/%Y %H:%M:%S", localtime(&now));
+            char *u8 = apk_wide_to_utf8(buf);
+            fprintf(f, "[%s] %s\n", ts, u8 ? u8 : "?");
+            free(u8);
+            fclose(f);
+        }
+    }
+#ifdef APKQT_DIAG
+    fwprintf(stdout, L"%s\n", buf);
+    fflush(stdout);
+#endif
+}
+
+/* versão do Windows (para diagnóstico) */
+static void LogWindowsVersion(void)
+{
+    HKEY k;
+    wchar_t disp[96] = { 0 }, build[96] = { 0 };
+    DWORD sz, type;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                      0, KEY_READ, &k) == ERROR_SUCCESS) {
+        sz = sizeof(disp);
+        RegQueryValueExW(k, L"DisplayVersion", NULL, &type, (LPBYTE)disp, &sz);
+        sz = sizeof(build);
+        RegQueryValueExW(k, L"CurrentBuildNumber", NULL, &type, (LPBYTE)build, &sz);
+        RegCloseKey(k);
+    }
+    LogFW(L"Windows: build %s (%s)", build[0] ? build : L"?", disp[0] ? disp : L"?");
+}
+
 static COLORREF ShiftColor(COLORREF c, int delta)
 {
     int r = GetRValue(c) + delta, g = GetGValue(c) + delta, b = GetBValue(c) + delta;
@@ -513,6 +561,7 @@ static void BuildPaths(void)
     snprintf(g_savesDir,     sizeof(g_savesDir),     "%s/saves", g_dataDir);
     snprintf(g_datPath,      sizeof(g_datPath),      "%s/apps.dat", g_dataDir);
     snprintf(g_settingsPath, sizeof(g_settingsPath), "%s/settings.dat", g_dataDir);
+    snprintf(g_logPath,      sizeof(g_logPath),      "%s/log.txt", g_dataDir);
     apk_mkdirs(g_appsDir);
     apk_mkdirs(g_savesDir);
 }
@@ -1400,6 +1449,7 @@ static void RunLogF(const wchar_t *fmt, ...)
     _vsnwprintf(buf, 599, fmt, ap);
     va_end(ap);
     buf[599] = 0;
+    LogFW(L"%s", buf);
     if (g_hwnd) {
         size_t n = lstrlenW(buf) + 1;
         wchar_t *heap = (wchar_t *)malloc(n * sizeof(wchar_t));
@@ -2591,11 +2641,19 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_fontTabSel= MakeFont(13, FW_SEMIBOLD, FALSE);
 
         BuildPaths();
+        LogFW(L"Pasta de dados: %hs", g_dataDir);
         LoadSettings();
+        LogFW(L"Configurações: tema=%d ram=%d%% prio=%d gpu=%d",
+              g_themeId, g_ramPct, g_prioSel, g_gpuOn ? 1 : 0);
         if (g_themeId == THEME_IMAGE && !LoadBackgroundImageFromPath())
             g_themeId = THEME_LIGHT;
         DetectHardware();
         if (!g_hwGpuDedicated) g_gpuOn = FALSE;
+        LogFW(L"Hardware: %hs (%u threads) | RAM %llu MB | GPU dedicada: %hs%hs",
+              g_hwCpuName, (unsigned)g_hwThreads,
+              (unsigned long long)(g_hwRamBytes / (1024 * 1024)),
+              g_hwGpuDedicated ? "sim" : "não",
+              g_hwGpuDedicated ? g_hwGpuName : "");
         ComputeThemeColors(g_themeId);
         BuildThemeBrushes();
 
@@ -2746,6 +2804,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         RefreshAppsList();
         RefreshSavesList();
+        LogFW(L"Inicialização completa: %d aplicativo(s) salvo(s)", g_count);
         ShowTab(0);
         return 0;
     }
@@ -2810,6 +2869,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     }
                 }
                 if (!apkPath[0] || !apk_path_exists(apkPath)) {
+                    LogFW(L"Iniciar clicado sem APK válido (caminho vazio ou inexistente)");
                     MessageBoxW(hwnd,
                         L"Nenhum APK carregado nesta sessão.\n\n"
                         L"Arraste um APK para a área da ABA 1 e aguarde a extração "
@@ -2817,6 +2877,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         L"APK Quick Tester", MB_ICONINFORMATION | MB_OK);
                     break;
                 }
+                LogFW(L"Iniciar clicado — APK: %hs", apkPath);
                 if (InterlockedCompareExchange(&g_running, 1, 0) != 0) {
                     MessageBoxW(hwnd, L"Já existe uma execução em andamento.",
                                 L"APK Quick Tester", MB_ICONINFORMATION | MB_OK);
@@ -3030,6 +3091,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_running = 0;
         EnableWindow(g_btnIniciar, TRUE);
         InvalidateRect(g_btnIniciar, NULL, TRUE);
+        LogFW(L"Execução concluída (ambiente: %hs, pacote: %hs)", g_runEnv, g_runPkg);
         {
             /* registro de execução na ABA 2 (lista de saves) */
             char dir[APK_PATH_LEN];
@@ -3062,6 +3124,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_running = 0;
         EnableWindow(g_btnIniciar, TRUE);
         InvalidateRect(g_btnIniciar, NULL, TRUE);
+        LogFW(L"Execução falhou (wp=%u)", (unsigned)wp);
         if (wp == 1) {
             MessageBoxW(hwnd,
                     L"Não foi possível preparar o runtime Android integrado.\n\n"
@@ -3089,13 +3152,18 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* ------------------------------------------------------------------ */
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
-{
-    (void)hPrev; (void)cmd;
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show);
 
-    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+static int AppMain(HINSTANCE hInst, int show)
+{
+    HRESULT hrc = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    LogFW(L"=== APK Quick Tester iniciado ===");
+    LogWindowsVersion();
+    LogFW(L"COM inicializado (0x%08X)", (unsigned)hrc);
+
     SetProcessDPIAware();
     InitCommonControls();
+    LogFW(L"Controles comuns inicializados");
 
     {
         HDC sdc = GetDC(NULL);
@@ -3103,6 +3171,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
         ReleaseDC(NULL, sdc);
         if (g_dpi < 96) g_dpi = 96;
     }
+    LogFW(L"DPI da tela: %u", (unsigned)g_dpi);
 
     WNDCLASSW wc;
     memset(&wc, 0, sizeof(wc));
@@ -3112,7 +3181,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
     wc.hIcon         = LoadIcon(NULL, IDI_APPLICATION);
     wc.hbrBackground = CreateSolidBrush(RGB(243, 244, 247));
     wc.lpszClassName = L"APKQuickTesterMain";
-    RegisterClassW(&wc);
+    if (!RegisterClassW(&wc)) {
+        LogFW(L"ERRO GRAVE: falha ao registrar a janela (erro %u)", (unsigned)GetLastError());
+        MessageBoxW(NULL, L"Falha ao inicializar o programa (janela).",
+                    L"APK Quick Tester", MB_ICONERROR);
+        return 1;
+    }
 
     WNDCLASSW wd;
     memset(&wd, 0, sizeof(wd));
@@ -3122,6 +3196,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
     wd.hbrBackground = NULL;
     wd.lpszClassName = L"APKQuickTesterDropArea";
     RegisterClassW(&wd);
+    LogFW(L"Classes de janela registradas");
 
     {
         DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -3135,6 +3210,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
                                wr.right - wr.left, wr.bottom - wr.top,
                                NULL, NULL, hInst, NULL);
     }
+    if (!g_hwnd) {
+        LogFW(L"ERRO GRAVE: falha ao criar a janela (erro %u)", (unsigned)GetLastError());
+        MessageBoxW(NULL, L"Falha ao criar a janela do programa.",
+                    L"APK Quick Tester", MB_ICONERROR);
+        return 1;
+    }
+    LogFW(L"Janela criada com sucesso");
 
     {
         RECT wa;
@@ -3150,12 +3232,45 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
 
     ShowWindow(g_hwnd, show);
     UpdateWindow(g_hwnd);
+    LogFW(L"Janela exibida — entrando no loop de mensagens");
 
     MSG m;
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
+    LogFW(L"Programa encerrado normalmente");
     CoUninitialize();
     return 0;
+}
+
+#ifdef APKQT_DIAG
+/* versão de diagnóstico: mostra na tela qualquer crash e aguarda ENTER */
+static int DiagCrash(DWORD code)
+{
+    fwprintf(stdout,
+             L"\n*** O PROGRAMA SOFREU UM ERRO INTERNO (codigo 0x%08X) ***\n"
+             L"Envie uma foto desta janela para o suporte.\n"
+             L"O log completo esta em:\n"
+             L"  %%LOCALAPPDATA%%\\APKQuickTester\\log.txt\n"
+             L"\nPressione ENTER para fechar...",
+             (unsigned)code);
+    fflush(stdout);
+    getchar();
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR cmd, int show)
+{
+    (void)hPrev; (void)cmd;
+#ifdef APKQT_DIAG
+    __try {
+        return AppMain(hInst, show);
+    } __except (DiagCrash(GetExceptionCode())) {
+        return 1;
+    }
+#else
+    return AppMain(hInst, show);
+#endif
 }
