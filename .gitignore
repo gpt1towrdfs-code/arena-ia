@@ -12,3 +12,10 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+
+# Phone Webcam Tracker — build artifacts
+windows/obj/
+windows/bin/
+.gradle/
+local.properties
+android/app/build/

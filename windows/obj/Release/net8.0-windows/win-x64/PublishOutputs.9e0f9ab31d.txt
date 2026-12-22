@@ -1,3 +1,0 @@
-/home/user/arena-ia/releases/PhoneWebcamTracker.pdb
-/home/user/arena-ia/releases/assets/overlay.html
-/home/user/arena-ia/releases/PhoneWebcamTracker.exe
