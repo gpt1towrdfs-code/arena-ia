@@ -727,16 +727,24 @@ static void PaintTabItem(const DRAWITEMSTRUCT *d)
 {
     RECT r = d->rcItem;
     BOOL sel = (d->itemState & ODS_SELECTED) != 0;
-    FillRect(d->hDC, &r, sel ? g_panelBrush : g_bgBrush);
+    HBRUSH b = CreateSolidBrush(sel ? g_c.panel : g_c.btnFace);
+    FillRect(d->hDC, &r, b);
+    DeleteObject(b);
     if (sel) {
         RECT top = r;
         top.bottom = top.top + DPI(3);
-        HBRUSH ab = CreateSolidBrush(g_c.accent);
-        FillRect(d->hDC, &top, ab);
-        DeleteObject(ab);
+        b = CreateSolidBrush(g_c.accent);
+        FillRect(d->hDC, &top, b);
+        DeleteObject(b);
+    } else {
+        RECT bot = r;
+        bot.top = bot.bottom - DPI(1);
+        b = CreateSolidBrush(g_c.border);
+        FillRect(d->hDC, &bot, b);
+        DeleteObject(b);
     }
     SetBkMode(d->hDC, TRANSPARENT);
-    SetTextColor(d->hDC, sel ? g_c.accent : g_c.subtext);
+    SetTextColor(d->hDC, sel ? g_c.accent : g_c.text);
     SelectObject(d->hDC, sel ? g_fontTabSel : g_font);
     InflateRect(&r, -DPI(4), -DPI(2));
     DrawTextW(d->hDC, g_tabNames[d->itemID & 3], -1, &r,
@@ -950,9 +958,26 @@ static void PickCustomColor(void)
 /* ------------------------------------------------------------------ */
 /* layout                                                              */
 /* ------------------------------------------------------------------ */
+/* dimensiona as abas: com TCS_OWNERDRAWFIXED a altura NÃO é recalculada
+   pelo controle, então definimos largura/altura explicitamente          */
+static void UpdateTabItemSize(void)
+{
+    HDC dc = GetDC(g_tab);
+    SIZE s = { 0, 0 };
+    HGDIOBJ of = SelectObject(dc, g_font);
+    const wchar_t *longest = L"Saves & Aplicativos Salvos";
+    GetTextExtentPoint32W(dc, longest, (int)lstrlenW(longest), &s);
+    SelectObject(dc, of);
+    ReleaseDC(g_tab, dc);
+    int w = s.cx + DPI(36);
+    int h = DPI(34);
+    SendMessageW(g_tab, TCM_SETITEMSIZE, 0, MAKELPARAM(w, h));
+}
+
 static void LayoutAll(void)
 {
     MoveCtrl(g_tab, 10, 34, 930, 614);
+    UpdateTabItemSize();
 
     RECT rt;
     GetClientRect(g_tab, &rt);
@@ -1105,7 +1130,8 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         /* controle de abas (owner-draw para pintar conforme o tema) */
         g_tab = CreateWindowW(WC_TABCONTROLW, NULL,
-                              WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_OWNERDRAWFIXED,
+                              WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS |
+                              TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH,
                               0, 0, 10, 10, hwnd, (HMENU)0, NULL, NULL);
         SendMessageW(g_tab, WM_SETFONT, (WPARAM)g_font, TRUE);
         SetWindowSubclass(g_tab, TabProc, 1, 0);
