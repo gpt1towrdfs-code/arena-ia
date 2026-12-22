@@ -181,6 +181,21 @@ static BOOL     g_gpuOn   = FALSE;/* aceleração por GPU (se houver dedicada)  
 static volatile LONG g_running = 0;
 static char     g_runPkg[APK_NAME_LEN] = { 0 };   /* pacote do APK executado */
 static char     g_runEnv[128]          = { 0 };   /* ambiente usado (runtime/emulador) */
+static char     g_lastFailReason[2048] = { 0 };   /* motivo real da última falha   */
+
+/* declarações antecipadas */
+static void LogFW(const wchar_t *fmt, ...);
+static const char *avdHomeStr(void);
+
+static void SetFailReason(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf(g_lastFailReason, sizeof(g_lastFailReason) - 1, fmt, ap);
+    va_end(ap);
+    g_lastFailReason[sizeof(g_lastFailReason) - 1] = 0;
+    LogFW(L"Motivo da falha: %hs", g_lastFailReason);
+}
 
 /* runtime Android gerenciado (Parte 5 v2): baixado e configurado
    automaticamente pelo programa, sem nenhum passo manual            */
@@ -2175,15 +2190,14 @@ static BOOL ResolveLatestEmulatorUrl(char *outUrl, size_t sz)
     return FALSE;
 }
 
-/* resolve a URL da imagem de sistema android-31 google_apis x86_64 */
-static BOOL ResolveSysImgUrl(char *outUrl, size_t sz)
+/* resolve a URL da imagem de sistema (marcador parametrizável) */
+static BOOL ResolveSysImgUrl(const char *marker, char *outUrl, size_t sz)
 {
     char *xml = HttpGetToMemory(
         L"https://dl.google.com/android/repository/sys-img/google_apis/sys-img2-3.xml", NULL);
     if (!xml) return FALSE;
-    static const char *marker = "system-images;android-31;google_apis;x86_64";
-    const char *p = strstr(xml, marker);
     BOOL ok = FALSE;
+    const char *p = strstr(xml, marker);
     if (p) {
         const char *u = strstr(p, "<url>");
         if (u && u < p + 20000) {
@@ -2282,83 +2296,8 @@ static BOOL EnsureRuntime(BOOL full)
         }
     }
 
-    /* --- imagem de sistema (Android 12, x86_64, com tradução ARM) --- */
-    snprintf(g_rtImgDir, sizeof(g_rtImgDir),
-             "%s/system-images/android-31/google_apis/x86_64", g_rtRoot);
-    {
-        char check[APK_PATH_LEN];
-        snprintf(check, sizeof(check), "%s/system.img", g_rtImgDir);
-        if (!apk_path_exists(check)) {
-            char foundSys[APK_PATH_LEN] = { 0 };
-            snprintf(tmpDir, sizeof(tmpDir), "%s/sysimg_extract", g_rtRoot);
-
-            /* 1) aproveita extração de tentativa anterior (economiza 1,4 GB) */
-            if (apk_path_exists(tmpDir) &&
-                FindFileRec(tmpDir, "system.img", foundSys, sizeof(foundSys), 0)) {
-                RunLogF(L"Imagem de sistema já extraída de uma tentativa anterior — aproveitando...");
-            } else {
-                char imgUrl[512];
-                RunLogF(L"Consultando a imagem de sistema Android 12...");
-                if (!ResolveSysImgUrl(imgUrl, sizeof(imgUrl))) {
-                    snprintf(imgUrl, sizeof(imgUrl),
-                             "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-31_r14.zip");
-                }
-                RunLogF(L"Baixando imagem de sistema Android (~1,4 GB) — apenas na primeira vez, aguarde...");
-                snprintf(zPath, sizeof(zPath), "%s/sysimg.zip", g_rtRoot);
-                _snwprintf(wUrl, 767, L"%hs", imgUrl);
-                wUrl[767] = 0;
-                if (!DownloadToFile(wUrl, zPath, "imagem de sistema")) {
-                    RunLogF(L"Falha ao baixar a imagem de sistema.");
-                    return FALSE;
-                }
-                RunLogF(L"Preparando imagem de sistema (pode levar alguns minutos)...");
-                apk_rmtree(tmpDir);
-                apk_mkdirs(tmpDir);
-                if (!ExtractZipDir(zPath, tmpDir)) { DelFile(zPath); return FALSE; }
-                DelFile(zPath);
-                if (!FindFileRec(tmpDir, "system.img", foundSys, sizeof(foundSys), 0)) {
-                    RunLogF(L"Imagem de sistema inválida após a preparação.");
-                    return FALSE;
-                }
-            }
-
-            /* 2) organiza na estrutura esperada pelo emulador
-                  (o zip traz x86_64/ na raiz; MoveFileEx NÃO cria pastas
-                   intermediárias — criamos todas antes)                  */
-            {
-                char parent[APK_PATH_LEN];
-                snprintf(parent, sizeof(parent), "%s", foundSys);
-                {
-                    char *slash = strrchr(parent, '/');
-                    if (slash) *slash = 0;
-                }
-                if (_stricmp(parent, g_rtImgDir) != 0) {
-                    char targetParent[APK_PATH_LEN];
-                    snprintf(targetParent, sizeof(targetParent), "%s", g_rtImgDir);
-                    {
-                        char *slash = strrchr(targetParent, '/');
-                        if (slash) *slash = 0;
-                    }
-                    apk_mkdirs(targetParent);          /* .../google_apis */
-                    if (apk_path_exists(g_rtImgDir))
-                        apk_rmtree(g_rtImgDir);
-                    if (!MoveDirTo(parent, g_rtImgDir)) {
-                        /* fallback: copia arquivo por arquivo */
-                        LogFW(L"EnsureRuntime: MoveFileEx falhou; tentando cópia recursiva...");
-                        if (!CopyDirRec(parent, g_rtImgDir)) {
-                            RunLogF(L"Não consegui organizar a imagem de sistema.");
-                            LogFW(L"EnsureRuntime: cópia também falhou (origem %hs -> %hs)",
-                                  parent, g_rtImgDir);
-                            return FALSE;
-                        }
-                        apk_rmtree(parent);
-                    }
-                }
-                apk_rmtree(tmpDir);
-                RunLogF(L"Imagem de sistema organizada com sucesso!");
-            }
-        }
-    }
+    /* --- imagem de sistema: escolhida no início da execução
+           (x86_64 com aceleração, ARM sem aceleração) — ver EnsureSysImg --- */
 
     /* --- scrcpy (janela do aplicativo) --- */
     RunLogF(L"Verificando o espelhador de tela...");
@@ -2382,13 +2321,130 @@ static BOOL EnsureRuntime(BOOL full)
     return TRUE;
 }
 
+/* garante uma imagem de sistema (api/abi) no lugar certo;
+   marker = caminho do pacote nos metadados oficiais do Google        */
+static BOOL EnsureSysImg(const char *api, const char *abi, const char *marker)
+{
+    (void)marker;
+    char zPath[APK_PATH_LEN];
+    char tmpDir[APK_PATH_LEN];
+    wchar_t wUrl[768];
+
+    snprintf(g_rtImgDir, sizeof(g_rtImgDir),
+             "%s/system-images/android-%hs/google_apis/%hs", g_rtRoot, api, abi);
+    {
+        char check[APK_PATH_LEN];
+        snprintf(check, sizeof(check), "%s/system.img", g_rtImgDir);
+        if (apk_path_exists(check)) return TRUE;      /* já preparada */
+    }
+
+    char foundSys[APK_PATH_LEN] = { 0 };
+    snprintf(tmpDir, sizeof(tmpDir), "%s/sysimg_extract", g_rtRoot);
+
+    /* 1) aproveita extração de tentativa anterior (economiza ~1,4 GB) */
+    if (apk_path_exists(tmpDir) &&
+        FindFileRec(tmpDir, "system.img", foundSys, sizeof(foundSys), 0)) {
+        RunLogF(L"Imagem de sistema já extraída de uma tentativa anterior — aproveitando...");
+    } else {
+        char imgUrl[512];
+        char mk[128];
+        snprintf(mk, sizeof(mk), "system-images;android-%hs;google_apis;%hs", api, abi);
+        RunLogF(L"Consultando a imagem de sistema Android %hs (%hs)...", api, abi);
+        if (!ResolveSysImgUrl(mk, imgUrl, sizeof(imgUrl))) {
+            /* fallbacks estáticos validados */
+            if (strcmp(abi, "x86_64") == 0)
+                snprintf(imgUrl, sizeof(imgUrl), "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-31_r14.zip");
+            else
+                snprintf(imgUrl, sizeof(imgUrl), "https://dl.google.com/android/repository/sys-img/google_apis/arm64-v8a-30_r16.zip");
+        }
+        RunLogF(L"Baixando imagem de sistema Android %hs — apenas na primeira vez, aguarde...", api);
+        snprintf(zPath, sizeof(zPath), "%s/sysimg.zip", g_rtRoot);
+        _snwprintf(wUrl, 767, L"%hs", imgUrl);
+        wUrl[767] = 0;
+        if (!DownloadToFile(wUrl, zPath, "imagem de sistema")) {
+            RunLogF(L"Falha ao baixar a imagem de sistema.");
+            SetFailReason("Download da imagem de sistema Android %hs falhou (URL: %hs).", api, imgUrl);
+            return FALSE;
+        }
+        RunLogF(L"Preparando imagem de sistema (pode levar alguns minutos)...");
+        apk_rmtree(tmpDir);
+        apk_mkdirs(tmpDir);
+        if (!ExtractZipDir(zPath, tmpDir)) {
+            DelFile(zPath);
+            SetFailReason("Extração da imagem de sistema falhou (arquivo corrompido?).");
+            return FALSE;
+        }
+        DelFile(zPath);
+        if (!FindFileRec(tmpDir, "system.img", foundSys, sizeof(foundSys), 0)) {
+            SetFailReason("Imagem de sistema não contém system.img (pacote inválido).");
+            RunLogF(L"Imagem de sistema inválida após a preparação.");
+            return FALSE;
+        }
+    }
+
+    /* 2) organiza na estrutura esperada pelo emulador
+          (o zip traz <abi>/ na raiz; MoveFileEx NÃO cria pastas
+           intermediárias — criamos todas antes)                    */
+    {
+        char parent[APK_PATH_LEN];
+        snprintf(parent, sizeof(parent), "%s", foundSys);
+        {
+            char *slash = strrchr(parent, '/');
+            if (slash) *slash = 0;
+        }
+        if (_stricmp(parent, g_rtImgDir) != 0) {
+            char targetParent[APK_PATH_LEN];
+            snprintf(targetParent, sizeof(targetParent), "%s", g_rtImgDir);
+            {
+                char *slash = strrchr(targetParent, '/');
+                if (slash) *slash = 0;
+            }
+            apk_mkdirs(targetParent);
+            if (apk_path_exists(g_rtImgDir))
+                apk_rmtree(g_rtImgDir);
+            if (!MoveDirTo(parent, g_rtImgDir)) {
+                LogFW(L"EnsureSysImg: MoveFileEx falhou; tentando cópia recursiva...");
+                if (!CopyDirRec(parent, g_rtImgDir)) {
+                    RunLogF(L"Não consegui organizar a imagem de sistema.");
+                    SetFailReason("Não consegui mover/copiar a imagem (%hs -> %hs). Verifique permissões/antivírus.",
+                                  parent, g_rtImgDir);
+                    return FALSE;
+                }
+                apk_rmtree(parent);
+            }
+        }
+        apk_rmtree(tmpDir);
+        RunLogF(L"Imagem de sistema Android %hs (%hs) organizada com sucesso!", api, abi);
+    }
+    return TRUE;
+}
+
+static void DelFile2(const char *dir, const char *name)
+{
+    char full[APK_PATH_LEN];
+    snprintf(full, sizeof(full), "%s/%s", dir, name);
+    DelFile(full);
+}
+
 /* cria os arquivos do AVD (máquina virtual Android) sem ferramentas extras */
-static BOOL WriteAvdFiles(int memMB, int cores, const char *gpuMode)
+static BOOL WriteAvdFiles(int memMB, int cores, const char *gpuMode,
+                          const char *api, const char *abi)
 {
     char avdHome[APK_PATH_LEN], avdDir[APK_PATH_LEN];
     snprintf(avdHome, sizeof(avdHome), "%s/avd", g_rtRoot);
     snprintf(avdDir,  sizeof(avdDir),  "%s/APKQT.avd", avdHome);
     apk_mkdirs(avdDir);
+
+    /* remove travas de execuções anteriores */
+    {
+        char names[APK_MAX_LISTDIR][APK_NAME_LEN];
+        int isdir[APK_MAX_LISTDIR];
+        int n = apk_list_dir(avdDir, names, isdir, APK_MAX_LISTDIR);
+        int i;
+        for (i = 0; i < n; i++)
+            if (!isdir[i] && strstr(names[i], ".lock"))
+                DelFile2(avdDir, names[i]);
+    }
 
     char path[APK_PATH_LEN];
     FILE *f;
@@ -2398,9 +2454,9 @@ static BOOL WriteAvdFiles(int memMB, int cores, const char *gpuMode)
     if (!f) return FALSE;
     fprintf(f,
         "avd.ini.encoding=UTF-8\n"
-        "image.sysdir.1=system-images\\android-31\\google_apis\\x86_64\\\n"
+        "image.sysdir.1=system-images\\android-%hs\\google_apis\\%hs\\\n"
         "image.tagId=google_apis\n"
-        "hw.cpu.arch=x86_64\n"
+        "hw.cpu.arch=%hs\n"
         "hw.cpu.ncore=%d\n"
         "hw.ramSize=%d\n"
         "disk.dataPartition.size=4G\n"
@@ -2409,7 +2465,7 @@ static BOOL WriteAvdFiles(int memMB, int cores, const char *gpuMode)
         "hw.keyboard=yes\n"
         "hw.audioInput=no\n"
         "fastboot.forceColdBoot=yes\n",
-        cores, memMB, gpuMode);
+        api, abi, abi, cores, memMB, gpuMode);
     fclose(f);
 
     snprintf(path, sizeof(path), "%s/APKQT.ini", avdHome);
@@ -2426,17 +2482,96 @@ static BOOL WriteAvdFiles(int memMB, int cores, const char *gpuMode)
             "avd.ini.encoding=UTF-8\n"
             "path=%s\n"
             "path.rel=avd\\APKQT.avd\n"
-            "target=android-31\n",
-            abs);
+            "target=android-%hs\n",
+            abs, api);
     }
     fclose(f);
     return TRUE;
 }
 
-/* inicia o emulador invisível e abre a JANELA DO APLICATIVO no PC */
-static const char *avdHomeStr(void);   /* definido abaixo */
+/* inicia o emulador invisível e abre a JANELA DO APLICATIVO no PC
+   com detecção de aceleração e captura da saída do emulador        */
+static HANDLE g_emuProc = NULL;
+static HANDLE g_emuRead = NULL;
+static char   g_emuTail[8192];
+static DWORD  g_emuTailLen = 0;
+
+static void PumpEmuOut(void)
+{
+    if (!g_emuRead) return;
+    DWORD avail = 0;
+    while (PeekNamedPipe(g_emuRead, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+        char tmp[2048];
+        DWORD n = 0;
+        if (!ReadFile(g_emuRead, tmp, sizeof(tmp) - 1, &n, NULL) || n == 0) break;
+        tmp[n] = 0;
+        /* guarda o final (mais recente) */
+        DWORD keep = n;
+        if (keep > sizeof(g_emuTail) - 1 - g_emuTailLen) {
+            /* compacta: mantém as últimas 4096 bytes */
+            DWORD tailKeep = 4096;
+            if (g_emuTailLen > tailKeep) {
+                memmove(g_emuTail, g_emuTail + g_emuTailLen - tailKeep, tailKeep);
+                g_emuTailLen = tailKeep;
+            }
+        }
+        if (g_emuTailLen + keep > sizeof(g_emuTail) - 1)
+            keep = sizeof(g_emuTail) - 1 - g_emuTailLen;
+        memcpy(g_emuTail + g_emuTailLen, tmp, keep);
+        g_emuTailLen += keep;
+        g_emuTail[g_emuTailLen] = 0;
+    }
+}
+
+static DWORD WINAPI DrainEmuThread(LPVOID p)
+{
+    (void)p;
+    for (;;) {
+        DWORD n = 0;
+        char tmp[4096];
+        if (!g_emuRead) break;
+        if (!ReadFile(g_emuRead, tmp, sizeof(tmp), &n, NULL) || n == 0) break;
+    }
+    return 0;
+}
+
+static BOOL EmuAlive(void)
+{
+    if (!g_emuProc) return FALSE;
+    DWORD ec = 0;
+    if (GetExitCodeProcess(g_emuProc, &ec) && ec != STILL_ACTIVE) return FALSE;
+    return TRUE;
+}
+
 static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appName)
 {
+    /* --- aceleração de hardware disponível? --- */
+    BOOL accel = FALSE;
+    {
+        wchar_t wEmu[APK_PATH_LEN];
+        wchar_t *w = apk_utf8_to_wide(g_rtEmu);
+        if (!w) { SetFailReason("Memória insuficiente."); return FALSE; }
+        lstrcpynW(wEmu, w, APK_PATH_LEN);
+        free(w);
+        wchar_t cmd[APK_PATH_LEN + 64];
+        _snwprintf(cmd, APK_PATH_LEN + 63, L"\"%s\" -accel-check", wEmu);
+        DWORD ec = 0;
+        char *o = RunCapture(cmd, &ec, NORMAL_PRIORITY_CLASS, 90000);
+        RunLogF(L"Verificando a aceleração de hardware do processador...");
+        LogFW(L"accel-check (exit=%u): %hs", (unsigned)ec, o ? o : "(sem saída)");
+        accel = (o != NULL && ec == 0);
+        free(o);
+    }
+    const char *api = accel ? "31" : "30";
+    const char *abi = accel ? "x86_64" : "arm64-v8a";
+
+    if (accel) {
+        RunLogF(L"Virtualização de hardware DISPONÍVEL — usando Android 12 (x86_64, rápido).");
+    } else {
+        RunLogF(L"Virtualização de hardware NÃO DISPONÍVEL neste PC (VT-x/VT-d desativada na BIOS ou ausente).");
+        RunLogF(L"Usando Android 10 (ARM) por emulação de software — funciona em qualquer PC, só é mais lento.");
+    }
+
     int memMB = 2048;
     if (g_hwRamBytes) {
         uint64_t mb = g_hwRamBytes * (uint64_t)g_ramPct / 100 / (1024 * 1024);
@@ -2447,106 +2582,161 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
     }
     int cores = (int)(g_hwThreads ? g_hwThreads / 2 : 2);
     if (cores < 2) cores = 2;
-    if (cores > 4) cores = 4;
-    const char *gpuMode = (g_hwGpuDedicated && g_gpuOn) ? "host" : "swiftshader_indirect";
+    if (cores > (accel ? 4 : 2)) cores = accel ? 4 : 2;
+    const char *gpuMode = (accel && g_hwGpuDedicated && g_gpuOn) ? "host" : "swiftshader_indirect";
 
     RunLogF(L"Configurando a máquina virtual Android (RAM %d MB, %d núcleos, GPU %hs)...",
             memMB, cores,
             strcmp(gpuMode, "host") == 0 ? "dedicada" : "compatível");
-    if (!WriteAvdFiles(memMB, cores, gpuMode)) {
+    if (!WriteAvdFiles(memMB, cores, gpuMode, api, abi)) {
+        SetFailReason("Falha ao gravar os arquivos da máquina virtual (disco/permissão).");
         RunLogF(L"Falha ao configurar a máquina virtual.");
         return FALSE;
     }
-    LogFW(L"RunManagedRuntime: AVD criado, configurando variáveis de ambiente...");
+    LogFW(L"RunManagedRuntime: AVD criado (android-%hs %hs), configurando variáveis...", api, abi);
 
     {
-        wchar_t wAvd[APK_PATH_LEN], wRt[APK_PATH_LEN], wAd[APK_PATH_LEN];
+        wchar_t wRt[APK_PATH_LEN], wAvd[APK_PATH_LEN], wAd[APK_PATH_LEN];
         wchar_t *w = apk_utf8_to_wide(g_rtRoot);
         if (!w) return FALSE;
-        _snwprintf(wRt, APK_PATH_LEN - 1, L"%ls", w);
+        lstrcpynW(wRt, w, APK_PATH_LEN);
         free(w);
         w = apk_utf8_to_wide(avdHomeStr());
         if (!w) return FALSE;
-        _snwprintf(wAvd, APK_PATH_LEN - 1, L"%ls", w);
+        lstrcpynW(wAvd, w, APK_PATH_LEN);
         free(w);
         w = apk_utf8_to_wide(g_rtAdb);
         if (!w) return FALSE;
-        _snwprintf(wAd, APK_PATH_LEN - 1, L"%ls", w);
+        lstrcpynW(wAd, w, APK_PATH_LEN);
         free(w);
         SetEnvironmentVariableW(L"ANDROID_AVD_HOME", wAvd);
         SetEnvironmentVariableW(L"ANDROID_SDK_ROOT", wRt);
         SetEnvironmentVariableW(L"ADB", wAd);
     }
 
-    /* emulador invisível */
-    RunLogF(L"Iniciando o ambiente Android (a primeira vez pode levar alguns minutos)...");
-    wchar_t wEmu[APK_PATH_LEN], cmd[APK_PATH_LEN + 256];
+    /* garante a imagem de sistema escolhida */
     {
+        char marker[128];
+        snprintf(marker, sizeof(marker), "system-images;android-%hs;google_apis;%hs", api, abi);
+        if (!EnsureSysImg(api, abi, marker)) return FALSE;   /* motivo já definido */
+    }
+
+    /* emulador invisível com captura de saída */
+    RunLogF(L"Iniciando o ambiente Android (a primeira vez pode levar alguns minutos)...");
+    {
+        wchar_t wEmu[APK_PATH_LEN], cmd[APK_PATH_LEN + 384];
         wchar_t *w = apk_utf8_to_wide(g_rtEmu);
         if (!w) return FALSE;
-        _snwprintf(wEmu, APK_PATH_LEN - 1, L"%ls", w);
+        lstrcpynW(wEmu, w, APK_PATH_LEN);
         free(w);
-    }
-    _snwprintf(cmd, APK_PATH_LEN + 255,
-               L"\"%s\" -avd APKQT -no-window -no-audio -no-boot-anim -gpu %hs -memory %d -cores %d",
-               wEmu, gpuMode, memMB, cores);
-    cmd[APK_PATH_LEN + 255] = 0;
-    {
+
+        SECURITY_ATTRIBUTES sa;
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        sa.lpSecurityDescriptor = NULL;
+        HANDLE outR = NULL, outW = NULL;
+        if (!CreatePipe(&outR, &outW, &sa, 0)) {
+            SetFailReason("Falha ao criar pipe de captura do emulador (erro %u).", (unsigned)GetLastError());
+            return FALSE;
+        }
+        SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
+
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
         memset(&si, 0, sizeof(si));
         memset(&pi, 0, sizeof(pi));
         si.cb = sizeof(si);
-        if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
+        si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        si.hStdOutput = outW;
+        si.hStdError  = outW;
+        _snwprintf(cmd, APK_PATH_LEN + 383,
+                   L"\"%s\" -avd APKQT -no-window -no-audio -no-boot-anim -no-snapshot "
+                   L"-gpu %hs -memory %d -cores %d",
+                   wEmu, gpuMode, memMB, cores);
+        cmd[APK_PATH_LEN + 383] = 0;
+        if (!CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
             LogFW(L"RunManagedRuntime: CreateProcessW do emulador falhou (erro %u)",
                   (unsigned)GetLastError());
+            SetFailReason("Não consegui iniciar o emulador (erro %u).", (unsigned)GetLastError());
+            CloseHandle(outR);
+            CloseHandle(outW);
             RunLogF(L"Falha ao iniciar o ambiente Android.");
             return FALSE;
         }
-        ApplyPerfToProcess(pi.hProcess);
         CloseHandle(pi.hThread);
-        ResumeThread(pi.hThread);
-        CloseHandle(pi.hProcess);
+        CloseHandle(outW);
+        g_emuProc = pi.hProcess;
+        g_emuRead = outR;
+        g_emuTailLen = 0;
+        g_emuTail[0] = 0;
+        ApplyPerfToProcess(pi.hProcess);
         LogFW(L"RunManagedRuntime: emulador iniciado (PID %u)", (unsigned)pi.dwProcessId);
+        {
+            HANDLE dth = CreateThread(NULL, 0, DrainEmuThread, NULL, 0, NULL);
+            if (dth) CloseHandle(dth);
+        }
     }
     snprintf(g_runEnv, sizeof(g_runEnv), "Runtime Android integrado");
 
-    /* aguarda o Android subir */
+    /* aguarda o Android subir (fail-fast se o emulador morrer) */
     wchar_t adbBase[APK_PATH_LEN + 32];
     {
         wchar_t *w = apk_utf8_to_wide(g_rtAdb);
         if (!w) return FALSE;
-        _snwprintf(adbBase, APK_PATH_LEN + 31, L"\"%s\"", w);
+        lstrcpynW(adbBase, w, APK_PATH_LEN + 31);
         free(w);
     }
     RunLogF(L"Aguardando o Android iniciar...");
-    _snwprintf(cmd, APK_PATH_LEN + 255, L"%s start-server", adbBase);
+    wchar_t cmd[APK_PATH_LEN + 384];
+    _snwprintf(cmd, APK_PATH_LEN + 383, L"%s start-server", adbBase);
     {
         char *o = RunCapture(cmd, NULL, NORMAL_PRIORITY_CLASS, 60000);
         free(o);
     }
-    _snwprintf(cmd, APK_PATH_LEN + 255, L"%s wait-for-device", adbBase);
+    _snwprintf(cmd, APK_PATH_LEN + 383, L"%s wait-for-device", adbBase);
     {
-        char *o = RunCapture(cmd, NULL, NORMAL_PRIORITY_CLASS, 400000);
+        char *o = RunCapture(cmd, NULL, NORMAL_PRIORITY_CLASS,
+                             strcmp(abi, "arm64-v8a") == 0 ? 1500000 : 400000);
         free(o);
     }
     BOOL booted = FALSE;
-    int tent;
-    for (tent = 0; tent < 70 && !booted; tent++) {
-        Sleep(5000);
-        _snwprintf(cmd, APK_PATH_LEN + 255, L"%s shell getprop sys.boot_completed", adbBase);
+    int tent, maxTent = strcmp(abi, "arm64-v8a") == 0 ? 300 : 70;
+    for (tent = 0; tent < maxTent && !booted; tent++) {
+        Sleep(strcmp(abi, "arm64-v8a") == 0 ? 10000 : 5000);
+        PumpEmuOut();
+        if (!EmuAlive()) {
+            SetFailReason("O emulador fechou sozinho. Saída dele:\n%hs", g_emuTail);
+            RunLogF(L"O ambiente Android fechou inesperadamente.");
+            RunLogF(L"%hs", g_emuTail);
+            return FALSE;
+        }
+        _snwprintf(cmd, APK_PATH_LEN + 383, L"%s shell getprop sys.boot_completed", adbBase);
         char *o = RunCapture(cmd, NULL, NORMAL_PRIORITY_CLASS, 20000);
         if (o && strstr(o, "1")) booted = TRUE;
         free(o);
-        if (tent == 6) RunLogF(L"Preparando o Android pela primeira vez... quase lá.");
+        if (tent == 6)  RunLogF(L"Preparando o Android pela primeira vez... quase lá.");
         if (tent == 14) RunLogF(L"Otimizando aplicativos do sistema (só na primeira vez)...");
+        if (strcmp(abi, "arm64-v8a") == 0 && (tent % 18) == 12) {
+            int mins = tent * 10 / 60;
+            RunLogF(L"Emulando ARM por software (sem virtualização)... %d min decorridos. "
+                    L"A primeira inicialização é a mais lenta.", mins);
+        }
     }
     if (!booted) {
+        PumpEmuOut();
+        if (!EmuAlive())
+            SetFailReason("O emulador fechou sozinho. Saída dele:\n%hs", g_emuTail);
+        else
+            SetFailReason("O Android não terminou de iniciar em %d minutos.\nÚltima saída do emulador:\n%hs",
+                          strcmp(abi, "arm64-v8a") == 0 ? 50 : 6, g_emuTail);
         RunLogF(L"O ambiente Android não terminou de iniciar.");
         return FALSE;
     }
     RunLogF(L"Android iniciado! Instalando o aplicativo...");
     LogFW(L"RunManagedRuntime: Android bootado, instalando APK...");
+
+    /* descobre o serial do ambiente para o espelhador */
     char dev[96] = { 0 };
     AdbDevices(g_rtAdb, dev, sizeof(dev));
 
@@ -2554,7 +2744,7 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
     {
         wchar_t *w = apk_utf8_to_wide(apk);
         if (!w) return FALSE;
-        _snwprintf(cmd, APK_PATH_LEN + 255, L"%s install -r \"%s\"", adbBase, w);
+        _snwprintf(cmd, APK_PATH_LEN + 383, L"%s install -r \"%s\"", adbBase, w);
         free(w);
     }
     DWORD ec = 0;
@@ -2564,6 +2754,8 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
     if (!instOk) {
         RunLogF(L"Falha ao instalar o aplicativo no Android.");
         LogFW(L"RunManagedRuntime: instalação falhou (exit=%u)", (unsigned)ec);
+        SetFailReason("O Android recusou a instalação do APK (exit %u). APKs ARM64 "
+                      "precisam do Android 5+; verifique se o arquivo é válido.", (unsigned)ec);
         return FALSE;
     }
     RunLogF(L"Aplicativo instalado! Abrindo a janela do aplicativo...");
@@ -2574,7 +2766,7 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
         wchar_t wScr[APK_PATH_LEN];
         wchar_t *w = apk_utf8_to_wide(g_rtScr);
         if (!w) return FALSE;
-        _snwprintf(wScr, APK_PATH_LEN - 1, L"%ls", w);
+        lstrcpynW(wScr, w, APK_PATH_LEN);
         free(w);
         {
             char sel[128];
@@ -2582,12 +2774,12 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
                 snprintf(sel, sizeof(sel), "--serial=%hs ", dev);
             else
                 sel[0] = 0;
-            _snwprintf(cmd, APK_PATH_LEN + 255,
+            _snwprintf(cmd, APK_PATH_LEN + 383,
                        L"\"%s\" %hs--start-app=%hs --window-title \"%hs (APK Quick Tester)\" "
                        L"--max-size 1280 --video-bit-rate 8M --max-fps 60",
                        wScr, sel, pkg, appName);
         }
-        cmd[APK_PATH_LEN + 255] = 0;
+        cmd[APK_PATH_LEN + 383] = 0;
         STARTUPINFOW si;
         PROCESS_INFORMATION pi;
         memset(&si, 0, sizeof(si));
@@ -2596,6 +2788,7 @@ static BOOL RunManagedRuntime(const char *apk, const char *pkg, const char *appN
         if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
             LogFW(L"RunManagedRuntime: scrcpy CreateProcessW falhou (erro %u)",
                   (unsigned)GetLastError());
+            SetFailReason("Não consegui abrir a janela do aplicativo (erro %u).", (unsigned)GetLastError());
             RunLogF(L"Não consegui abrir a janela do aplicativo.");
             return FALSE;
         }
@@ -2693,7 +2886,7 @@ static DWORD WINAPI RunThread(LPVOID p)
         RunLogF(L"Aplicativo Android em execução numa janela própria do Windows!");
         PostMessageW(g_hwnd, WM_APP_RUN_OK, 1, 0);
     } else {
-        PostMessageW(g_hwnd, WM_APP_RUN_FAIL, 0, 0);
+        PostMessageW(g_hwnd, WM_APP_RUN_FAIL, 1, 0);   /* wp=1: mostra o motivo real */
     }
     free(apk);
     return 0;
@@ -3205,19 +3398,22 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         InvalidateRect(g_btnIniciar, NULL, TRUE);
         LogFW(L"Execução falhou (wp=%u)", (unsigned)wp);
         if (wp == 1) {
-            MessageBoxW(hwnd,
-                    L"Não foi possível preparar o runtime Android integrado.\n\n"
-                    L"Possíveis causas:\n"
-                    L"• Sem conexão com a internet (o download de ~1,7 GB acontece "
-                    L"apenas na primeira vez)\n"
-                    L"• Espaço insuficiente em disco (são necessários ~6 GB livres)\n\n"
-                    L"Verifique a conexão e clique em Iniciar novamente.\n"
-                    L"Alternativa: se você instalar qualquer emulador Android "
-                    L"(BlueStacks, LDPlayer, Nox, MEmu, MuMu), o programa usa "
-                    L"o seu — sem precisar de download.",
-                    L"APK Quick Tester", MB_ICONWARNING | MB_OK);
+            wchar_t reason[1400];
+            wchar_t *wr = apk_utf8_to_wide(g_lastFailReason);
+            _snwprintf(reason, 1399,
+                    L"Não foi possível preparar/rodar o ambiente Android.\n\n%hs\n\n"
+                    L"Dicas:\n"
+                    L"• Sem virtualização: o programa usa emulação ARM por software "
+                    L"(funciona, mas a primeira inicialização é lenta)\n"
+                    L"• Verifique o arquivo de log em %%LOCALAPPDATA%%\\APKQuickTester\\log.txt\n"
+                    L"• Alternativa sem download: instale qualquer emulador Android "
+                    L"(BlueStacks, LDPlayer, Nox, MEmu, MuMu) e o programa usará ele",
+                    wr ? wr : L"(sem detalhes)");
+            reason[1399] = 0;
+            free(wr);
+            MessageBoxW(hwnd, reason, L"APK Quick Tester", MB_ICONWARNING | MB_OK);
             SetTextF(g_lblStatus,
-                L"Não foi possível preparar o runtime Android. Verifique a internet e tente de novo.");
+                L"Não foi possível rodar o ambiente Android — veja o motivo na janela anterior.");
         } else {
             SetTextF(g_lblStatus, L"A execução falhou. Veja a mensagem anterior.");
         }
