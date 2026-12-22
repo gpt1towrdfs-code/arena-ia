@@ -721,37 +721,6 @@ static LRESULT CALLBACK DropAreaProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* ------------------------------------------------------------------ */
-/* abas (owner-draw)                                                   */
-/* ------------------------------------------------------------------ */
-static void PaintTabItem(const DRAWITEMSTRUCT *d)
-{
-    RECT r = d->rcItem;
-    BOOL sel = (d->itemState & ODS_SELECTED) != 0;
-    HBRUSH b = CreateSolidBrush(sel ? g_c.panel : g_c.btnFace);
-    FillRect(d->hDC, &r, b);
-    DeleteObject(b);
-    if (sel) {
-        RECT top = r;
-        top.bottom = top.top + DPI(3);
-        b = CreateSolidBrush(g_c.accent);
-        FillRect(d->hDC, &top, b);
-        DeleteObject(b);
-    } else {
-        RECT bot = r;
-        bot.top = bot.bottom - DPI(1);
-        b = CreateSolidBrush(g_c.border);
-        FillRect(d->hDC, &bot, b);
-        DeleteObject(b);
-    }
-    SetBkMode(d->hDC, TRANSPARENT);
-    SetTextColor(d->hDC, sel ? g_c.accent : g_c.text);
-    SelectObject(d->hDC, sel ? g_fontTabSel : g_font);
-    InflateRect(&r, -DPI(4), -DPI(2));
-    DrawTextW(d->hDC, g_tabNames[d->itemID & 3], -1, &r,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-}
-
-/* ------------------------------------------------------------------ */
 /* botões (owner-draw)                                                 */
 /* ------------------------------------------------------------------ */
 static void PaintOwnerButton(const DRAWITEMSTRUCT *d)
@@ -958,26 +927,9 @@ static void PickCustomColor(void)
 /* ------------------------------------------------------------------ */
 /* layout                                                              */
 /* ------------------------------------------------------------------ */
-/* dimensiona as abas: com TCS_OWNERDRAWFIXED a altura NÃO é recalculada
-   pelo controle, então definimos largura/altura explicitamente          */
-static void UpdateTabItemSize(void)
-{
-    HDC dc = GetDC(g_tab);
-    SIZE s = { 0, 0 };
-    HGDIOBJ of = SelectObject(dc, g_font);
-    const wchar_t *longest = L"Saves & Aplicativos Salvos";
-    GetTextExtentPoint32W(dc, longest, (int)lstrlenW(longest), &s);
-    SelectObject(dc, of);
-    ReleaseDC(g_tab, dc);
-    int w = s.cx + DPI(36);
-    int h = DPI(34);
-    SendMessageW(g_tab, TCM_SETITEMSIZE, 0, MAKELPARAM(w, h));
-}
-
 static void LayoutAll(void)
 {
     MoveCtrl(g_tab, 10, 34, 930, 614);
-    UpdateTabItemSize();
 
     RECT rt;
     GetClientRect(g_tab, &rt);
@@ -1061,7 +1013,8 @@ static void ShowTab(int idx)
 }
 
 /* ------------------------------------------------------------------ */
-/* abas (subclasse: fundo conforme o tema)                             */
+/* abas (subclasse: pinta TUDO conforme o tema, sem depender do        */
+/* owner-draw do controle — usa os rects reais de cada aba)            */
 /* ------------------------------------------------------------------ */
 static LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
                                 UINT_PTR uId, DWORD_PTR ref)
@@ -1083,23 +1036,74 @@ static LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
         return 1;
     }
     case WM_PAINT: {
-        LRESULT r = DefSubclassProc(h, msg, wp, lp);
-        if (g_themeId == THEME_IMAGE && g_bgMemDC) {
-            RECT disp;
-            GetClientRect(h, &disp);
-            TabCtrl_AdjustRect(h, FALSE, &disp);
-            if (disp.right > disp.left && disp.bottom > disp.top) {
-                HDC dc = GetDC(h);
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(h, &ps);
+        RECT rc;
+        GetClientRect(h, &rc);
+
+        /* fundo da faixa de abas */
+        if (g_themeId == THEME_IMAGE && g_bgMemDC)
+            PaintImagePortion(dc, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
+                              0, 0, rc.right - rc.left, rc.bottom - rc.top);
+        else
+            FillRect(dc, &rc, g_panelBrush);
+
+        /* área de conteúdo (display area) + moldura */
+        RECT disp = rc;
+        TabCtrl_AdjustRect(h, FALSE, &disp);
+        if (disp.right > disp.left && disp.bottom > disp.top) {
+            if (g_themeId == THEME_IMAGE && g_bgMemDC) {
                 POINT pt;
                 pt.x = disp.left; pt.y = disp.top;
                 MapWindowPoints(h, g_hwnd, &pt, 1);
                 PaintImagePortion(dc, disp.left, disp.top,
                                   disp.right - disp.left, disp.bottom - disp.top,
                                   pt.x, pt.y, disp.right - disp.left, disp.bottom - disp.top);
-                ReleaseDC(h, dc);
+            } else {
+                FillRect(dc, &disp, g_panelBrush);
+            }
+            HBRUSH bb = CreateSolidBrush(g_c.border);
+            FrameRect(dc, &disp, bb);
+            DeleteObject(bb);
+        }
+
+        /* botões das abas (desenhados um a um, sem clip do controle) */
+        {
+            int n = TabCtrl_GetItemCount(h);
+            int cur = TabCtrl_GetCurSel(h);
+            int i;
+            for (i = 0; i < n && i < 8; i++) {
+                RECT tr;
+                if (!TabCtrl_GetItemRect(h, i, &tr)) continue;
+                BOOL sel = (i == cur);
+                HBRUSH b = CreateSolidBrush(sel ? g_c.panel : g_c.btnFace);
+                FillRect(dc, &tr, b);
+                DeleteObject(b);
+                if (sel) {
+                    RECT top = tr;
+                    top.bottom = top.top + DPI(3);
+                    b = CreateSolidBrush(g_c.accent);
+                    FillRect(dc, &top, b);
+                    DeleteObject(b);
+                } else {
+                    RECT bot = tr;
+                    bot.top = bot.bottom - DPI(1);
+                    b = CreateSolidBrush(g_c.border);
+                    FillRect(dc, &bot, b);
+                    DeleteObject(b);
+                }
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, sel ? g_c.accent : g_c.text);
+                SelectObject(dc, sel ? g_fontTabSel : g_font);
+                RECT tx = tr;
+                InflateRect(&tx, -DPI(6), -DPI(2));
+                if (tx.right > tx.left && tx.bottom > tx.top)
+                    DrawTextW(dc, g_tabNames[i & 3], -1, &tx,
+                              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
         }
-        return r;
+        EndPaint(h, &ps);
+        return 0;
     }
     }
     return DefSubclassProc(h, msg, wp, lp);
@@ -1130,8 +1134,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         /* controle de abas (owner-draw para pintar conforme o tema) */
         g_tab = CreateWindowW(WC_TABCONTROLW, NULL,
-                              WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS |
-                              TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH,
+                              WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                               0, 0, 10, 10, hwnd, (HMENU)0, NULL, NULL);
         SendMessageW(g_tab, WM_SETFONT, (WPARAM)g_font, TRUE);
         SetWindowSubclass(g_tab, TabProc, 1, 0);
@@ -1264,7 +1267,6 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_DRAWITEM: {
         const DRAWITEMSTRUCT *d = (const DRAWITEMSTRUCT *)lp;
-        if (d->CtlType == ODT_TAB)       { PaintTabItem(d);    return TRUE; }
         if (d->CtlType == ODT_BUTTON)    { PaintOwnerButton(d); return TRUE; }
         break;
     }
