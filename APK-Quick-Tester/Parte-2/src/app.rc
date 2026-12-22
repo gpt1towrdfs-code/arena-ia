@@ -20,12 +20,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "joaovitormelo"
             VALUE "FileDescription",  "APK Quick Tester - Parte 5 — runtime Android integrado (v2)"
-            VALUE "FileVersion",      "0.6.2.0"
+            VALUE "FileVersion",      "0.6.3.0"
             VALUE "InternalName",     "APKQuickTester"
             VALUE "LegalCopyright",   ""
             VALUE "OriginalFilename", "APK Quick Tester.exe"
             VALUE "ProductName",      "APK Quick Tester"
-            VALUE "ProductVersion",   "0.6.2.0 (Parte 2)"
+            VALUE "ProductVersion",   "0.6.3.0 (Parte 2)"
         END
     END
     BLOCK "VarFileInfo"

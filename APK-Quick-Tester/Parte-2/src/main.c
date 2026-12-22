@@ -2085,6 +2085,36 @@ static BOOL ExtractZipDir(const char *zipUtf8, const char *destDir)
     return ok;
 }
 
+/* copia uma pasta recursivamente (fallback quando a movimentação falha) */
+static BOOL CopyDirRec(const char *from, const char *to)
+{
+    apk_mkdirs(to);
+    char (*names)[APK_NAME_LEN] = (char (*)[APK_NAME_LEN])
+        malloc(APK_MAX_LISTDIR * APK_NAME_LEN);
+    int *isdir = (int *)malloc(APK_MAX_LISTDIR * sizeof(int));
+    if (!names || !isdir) { free(names); free(isdir); return FALSE; }
+    int n = apk_list_dir(from, names, isdir, APK_MAX_LISTDIR);
+    int i;
+    BOOL ok = TRUE;
+    for (i = 0; i < n && ok; i++) {
+        char src[APK_PATH_LEN], dst[APK_PATH_LEN];
+        snprintf(src, sizeof(src), "%s/%s", from, names[i]);
+        snprintf(dst, sizeof(dst), "%s/%s", to, names[i]);
+        if (isdir[i]) {
+            ok = CopyDirRec(src, dst);
+        } else {
+            wchar_t *ws = apk_utf8_to_wide(src);
+            wchar_t *wd = apk_utf8_to_wide(dst);
+            ok = ws && wd && CopyFileW(ws, wd, FALSE);
+            free(ws);
+            free(wd);
+        }
+    }
+    free(names);
+    free(isdir);
+    return ok;
+}
+
 /* procura um arquivo por nome dentro de uma pasta (recursivo)
    listagens no HEAP para não estourar a pilha em árvores profundas */
 static BOOL FindFileRec(const char *dir, const char *name, char *out, size_t sz, int depth)
@@ -2259,44 +2289,74 @@ static BOOL EnsureRuntime(BOOL full)
         char check[APK_PATH_LEN];
         snprintf(check, sizeof(check), "%s/system.img", g_rtImgDir);
         if (!apk_path_exists(check)) {
-            char imgUrl[512];
-            RunLogF(L"Consultando a imagem de sistema Android 12...");
-            if (!ResolveSysImgUrl(imgUrl, sizeof(imgUrl))) {
-                snprintf(imgUrl, sizeof(imgUrl),
-                         "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-31_r14.zip");
-            }
-            RunLogF(L"Baixando imagem de sistema Android (~1,4 GB) — apenas na primeira vez, aguarde...");
-            snprintf(zPath, sizeof(zPath), "%s/sysimg.zip", g_rtRoot);
-            _snwprintf(wUrl, 767, L"%hs", imgUrl);
-            wUrl[767] = 0;
-            if (!DownloadToFile(wUrl, zPath, "imagem de sistema")) {
-                RunLogF(L"Falha ao baixar a imagem de sistema.");
-                return FALSE;
-            }
-            RunLogF(L"Preparando imagem de sistema (pode levar alguns minutos)...");
-            snprintf(tmpDir, sizeof(tmpDir), "%s/sysimg_extract", g_rtRoot);
-            apk_rmtree(tmpDir);
-            apk_mkdirs(tmpDir);
-            if (!ExtractZipDir(zPath, tmpDir)) { DelFile(zPath); return FALSE; }
-            DelFile(zPath);
             char foundSys[APK_PATH_LEN] = { 0 };
-            if (!FindFileRec(tmpDir, "system.img", foundSys, sizeof(foundSys), 0)) {
-                RunLogF(L"Imagem de sistema inválida após a preparação.");
-                return FALSE;
+            snprintf(tmpDir, sizeof(tmpDir), "%s/sysimg_extract", g_rtRoot);
+
+            /* 1) aproveita extração de tentativa anterior (economiza 1,4 GB) */
+            if (apk_path_exists(tmpDir) &&
+                FindFileRec(tmpDir, "system.img", foundSys, sizeof(foundSys), 0)) {
+                RunLogF(L"Imagem de sistema já extraída de uma tentativa anterior — aproveitando...");
+            } else {
+                char imgUrl[512];
+                RunLogF(L"Consultando a imagem de sistema Android 12...");
+                if (!ResolveSysImgUrl(imgUrl, sizeof(imgUrl))) {
+                    snprintf(imgUrl, sizeof(imgUrl),
+                             "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-31_r14.zip");
+                }
+                RunLogF(L"Baixando imagem de sistema Android (~1,4 GB) — apenas na primeira vez, aguarde...");
+                snprintf(zPath, sizeof(zPath), "%s/sysimg.zip", g_rtRoot);
+                _snwprintf(wUrl, 767, L"%hs", imgUrl);
+                wUrl[767] = 0;
+                if (!DownloadToFile(wUrl, zPath, "imagem de sistema")) {
+                    RunLogF(L"Falha ao baixar a imagem de sistema.");
+                    return FALSE;
+                }
+                RunLogF(L"Preparando imagem de sistema (pode levar alguns minutos)...");
+                apk_rmtree(tmpDir);
+                apk_mkdirs(tmpDir);
+                if (!ExtractZipDir(zPath, tmpDir)) { DelFile(zPath); return FALSE; }
+                DelFile(zPath);
+                if (!FindFileRec(tmpDir, "system.img", foundSys, sizeof(foundSys), 0)) {
+                    RunLogF(L"Imagem de sistema inválida após a preparação.");
+                    return FALSE;
+                }
             }
+
+            /* 2) organiza na estrutura esperada pelo emulador
+                  (o zip traz x86_64/ na raiz; MoveFileEx NÃO cria pastas
+                   intermediárias — criamos todas antes)                  */
             {
                 char parent[APK_PATH_LEN];
                 snprintf(parent, sizeof(parent), "%s", foundSys);
-                char *slash = strrchr(parent, '/');
-                if (slash) *slash = 0;
+                {
+                    char *slash = strrchr(parent, '/');
+                    if (slash) *slash = 0;
+                }
                 if (_stricmp(parent, g_rtImgDir) != 0) {
+                    char targetParent[APK_PATH_LEN];
+                    snprintf(targetParent, sizeof(targetParent), "%s", g_rtImgDir);
+                    {
+                        char *slash = strrchr(targetParent, '/');
+                        if (slash) *slash = 0;
+                    }
+                    apk_mkdirs(targetParent);          /* .../google_apis */
+                    if (apk_path_exists(g_rtImgDir))
+                        apk_rmtree(g_rtImgDir);
                     if (!MoveDirTo(parent, g_rtImgDir)) {
-                        RunLogF(L"Não consegui organizar a imagem de sistema.");
-                        return FALSE;
+                        /* fallback: copia arquivo por arquivo */
+                        LogFW(L"EnsureRuntime: MoveFileEx falhou; tentando cópia recursiva...");
+                        if (!CopyDirRec(parent, g_rtImgDir)) {
+                            RunLogF(L"Não consegui organizar a imagem de sistema.");
+                            LogFW(L"EnsureRuntime: cópia também falhou (origem %hs -> %hs)",
+                                  parent, g_rtImgDir);
+                            return FALSE;
+                        }
+                        apk_rmtree(parent);
                     }
                 }
+                apk_rmtree(tmpDir);
+                RunLogF(L"Imagem de sistema organizada com sucesso!");
             }
-            apk_rmtree(tmpDir);
         }
     }
 
