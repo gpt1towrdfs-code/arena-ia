@@ -459,9 +459,8 @@ static LRESULT CALLBACK DropAreaProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 /* ------------------------------------------------------------------ */
 static void LayoutAll(void)
 {
-    /* posiciona o TabControl ocupando o cliente */
+    /* posiciona o TabControl ocupando o cliente (abas com tamanho automático) */
     MoveCtrl(g_tab, 10, 34, 930, 614);
-    SendMessageW(g_tab, TCM_SETITEMSIZE, 0, MAKELPARAM(0, (LPARAM)DPI(30)));
 
     RECT rt;
     GetClientRect(g_tab, &rt);
@@ -483,7 +482,7 @@ static void LayoutAll(void)
     int bh = DPI(30);
     MoveCtrl(g_lblAppsTitle, x0, y0 + DPI(2), W, DPI(22));
     MoveCtrl(g_listApps, x0, y0 + DPI(26), W, DPI(200));
-    MoveCtrl(g_lblEmpty, x0 + DPI(10), y0 + DPI(30), W - DPI(20), DPI(20));
+    MoveCtrl(g_lblEmpty, x0 + DPI(10), y0 + DPI(110), W - DPI(20), DPI(20));
     int by = y0 + DPI(232);
     MoveCtrl(g_btnRefresh, x0,            by, DPI(160), bh);
     MoveCtrl(g_btnOpen,    x0 + DPI(168), by, DPI(190), bh);
@@ -590,19 +589,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER,
             0, 0, 10, 10, hwnd, (HMENU)(INT_PTR)IDC_LIST_APPS, NULL, NULL);
         ListView_SetExtendedListViewStyle(g_listApps, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
-        {
-            LVCOLUMNW c;
-            memset(&c, 0, sizeof(c));
-            c.mask = LVCF_TEXT | LVCF_WIDTH;
-            c.cx = DPI(200); c.pszText = (LPWSTR)L"Nome";
-            ListView_InsertColumn(g_listApps, 0, &c);
-            c.cx = DPI(110); c.pszText = (LPWSTR)L"Tamanho";
-            ListView_InsertColumn(g_listApps, 1, &c);
-            c.cx = DPI(150); c.pszText = (LPWSTR)L"Extraído em";
-            ListView_InsertColumn(g_listApps, 2, &c);
-            c.cx = DPI(320); c.pszText = (LPWSTR)L"Caminho";
-            ListView_InsertColumn(g_listApps, 3, &c);
-        }
+        SendMessageW(g_listApps, WM_SETFONT, (WPARAM)g_font, TRUE);
         g_lblEmpty = MkStatic(hwnd, IDC_LBL_EMPTY,
             L"Nenhum aplicativo salvo ainda.", g_font);
         g_btnRefresh = MkButton(hwnd, IDC_BTN_REFRESH, L"Atualizar lista", g_font);
@@ -627,6 +614,27 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             L"Os ajustes de desempenho chegam nas próximas etapas.", g_fontSmall);
 
         LayoutAll();
+
+        /* colunas da lista (depois do layout, com a lista já dimensionada) */
+        {
+            LVCOLUMNW c;
+            memset(&c, 0, sizeof(c));
+            c.mask = LVCF_TEXT | LVCF_WIDTH;
+            c.cx = DPI(200); c.pszText = (LPWSTR)L"Nome";
+            ListView_InsertColumn(g_listApps, 0, &c);
+            c.cx = DPI(110); c.pszText = (LPWSTR)L"Tamanho";
+            ListView_InsertColumn(g_listApps, 1, &c);
+            c.cx = DPI(150); c.pszText = (LPWSTR)L"Extraído em";
+            ListView_InsertColumn(g_listApps, 2, &c);
+            c.cx = DPI(320); c.pszText = (LPWSTR)L"Caminho";
+            ListView_InsertColumn(g_listApps, 3, &c);
+        }
+        {
+            /* garante a fonte do cabeçalho da lista */
+            HWND hdr = (HWND)SendMessageW(g_listApps, LVM_GETHEADER, 0, 0);
+            if (hdr) SendMessageW(hdr, WM_SETFONT, (WPARAM)g_font, TRUE);
+        }
+        SendMessageW(g_tab, TCM_SETCURSEL, 0, 0);
 
         /* carrega o que já estava salvo (abas persistentes entre execuções) */
         RefreshAppsList();
