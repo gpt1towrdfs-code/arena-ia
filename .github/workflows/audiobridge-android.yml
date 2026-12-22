@@ -1,0 +1,75 @@
+name: AudioBridge Android - APK 1.1
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "AudioBridge-Android/**"
+      - ".github/workflows/audiobridge-android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: AudioBridge-Android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Instalar plataforma e build-tools
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SM=$(ls -d "$SDK"/cmdline-tools/*/bin 2>/dev/null | head -1)/sdkmanager
+          if [ ! -x "$SM" ]; then SM="$SDK/cmdline-tools/latest/bin/sdkmanager"; fi
+          echo "sdkmanager: $SM"
+          yes | "$SM" --licenses > /dev/null 2>&1 || true
+          "$SM" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Compilar APK
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Renomear APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk AudioBridge-1.1.apk
+
+      - name: Verificar compatibilidade (Android 5.0+ e assinatura v1+v2)
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BT=$(ls -d "$SDK"/build-tools/34.0.0 2>/dev/null || ls -d "$SDK"/build-tools/* | tail -1)
+          "$BT/aapt" dump badging AudioBridge-1.1.apk | grep -E "sdkVersion|package:"
+          "$BT/apksigner" verify --min-sdk-version 21 --verbose AudioBridge-1.1.apk | tee /tmp/sig.txt
+          grep -q "Verified using v1 scheme (JAR signing): true" /tmp/sig.txt
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" /tmp/sig.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AudioBridge-1.1-apk
+          path: AudioBridge-Android/AudioBridge-1.1.apk
+
+      - name: Publicar release com link de download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="audiobridge-android-v1.1"
+          if gh release view "$TAG" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            gh release upload "$TAG" AudioBridge-1.1.apk --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" AudioBridge-1.1.apk --repo "${{ github.repository }}" \
+              --title "AudioBridge Android 1.1" \
+              --notes "App do celular (APK 1.1). Desinstale a versão 1.0 antes de instalar."
+          fi

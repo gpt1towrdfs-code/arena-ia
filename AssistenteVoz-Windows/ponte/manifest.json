@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Assistente de Voz — Ponte (WhatsApp, Instagram, TikTok)",
+  "version": "1.0.0",
+  "description": "Avisa o Assistente de Voz (Jarvis) sobre mensagens novas no WhatsApp, Instagram e TikTok, e envia as respostas que o Jarvis pedir.",
+  "permissions": ["storage", "alarms"],
+  "host_permissions": [
+    "http://127.0.0.1:8765/*",
+    "https://web.whatsapp.com/*",
+    "https://www.instagram.com/*",
+    "https://instagram.com/*",
+    "https://www.tiktok.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://web.whatsapp.com/*",
+        "https://www.instagram.com/*",
+        "https://instagram.com/*",
+        "https://www.tiktok.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "Assistente de Voz — Ponte",
+    "default_popup": "popup.html"
+  }
+}

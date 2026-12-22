@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>Assistente de Voz — Ponte</title>
+  <style>
+    body {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      width: 290px;
+      margin: 0;
+      padding: 14px;
+      background: #0E1A24;
+      color: #E6F7FF;
+    }
+    h1 { font-size: 14px; margin: 0 0 10px; color: #00E5FF; }
+    .linha { display: flex; justify-content: space-between; padding: 5px 0; font-size: 13px; }
+    .valor { font-weight: 600; }
+    .ok { color: #4CAF50; }
+    .erro { color: #F44336; }
+    .neutro { color: #FFA000; }
+    button {
+      margin-top: 12px; width: 100%; padding: 8px; cursor: pointer;
+      background: #12303F; color: #E6F7FF; border: 1px solid #2196F3; border-radius: 5px;
+    }
+    button:hover { background: #1a4460; }
+    p { font-size: 12px; color: #90A4AE; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h1>Assistente de Voz — Ponte</h1>
+  <div class="linha"><span>Assistente</span><span class="valor" id="status">verificando…</span></div>
+  <div class="linha"><span>Canais</span><span class="valor" id="canais">—</span></div>
+  <div class="linha"><span>Respostas pendentes</span><span class="valor" id="tarefas">—</span></div>
+  <button id="atualizar">Atualizar agora</button>
+  <p>
+    Esta ponte entrega ao Jarvis as mensagens novas do WhatsApp, Instagram e TikTok
+    que você tem abertos no navegador, e envia as respostas que ele ditar.
+  </p>
+  <script src="popup.js"></script>
+</body>
+</html>

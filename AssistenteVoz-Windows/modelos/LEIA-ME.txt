@@ -1,0 +1,27 @@
+COMO USAR A PASTA "modelos"
+===========================
+
+Coloque aqui imagens de referência (PNG) recortadas da sua tela para o
+assistente localizar elementos SEM texto (ícones, botões gráficos etc.).
+
+Regras:
+1. Tire um print da tela (Win+Shift+S), recorte SOMENTE o elemento desejado
+   e salve como PNG nesta pasta.
+2. O nome do arquivo vira o nome do comando:
+       firefox.png   -> "duplo clique no firefox"
+       lixeira.png   -> "clicar na lixeira"
+       menu.png      -> "clicar no menu"
+3. Use o recorte em tamanho 100% (sem redimensionar). O assistente também
+   procura em várias escalas, para funcionar com DPI/zoom diferentes.
+4. Imagens com texto (nomes de arquivos, itens de menu) NÃO precisam estar
+   aqui: o OCR (Tesseract) encontra o texto diretamente na tela, e a
+   automação de interface acha botões e menus pelo nome.
+
+Dica: guarde os originais dos prints para recriar as imagens se você mudar
+a resolução ou o tema do Windows.
+
+Exemplos de comandos:
+   "Jarvis, clicar no firefox"
+   "Jarvis, duplo clique na lixeira"
+   "Jarvis, clicar em salvar"          (procura o texto na tela)
+   "Jarvis, digitar meu nome"         (digita no programa em foco)

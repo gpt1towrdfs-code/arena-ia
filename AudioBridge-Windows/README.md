@@ -1,0 +1,27 @@
+# AudioBridge para Windows (lado do PC)
+
+Programa que roda em segundo plano, na bandeja do Windows (ao lado do relógio).
+Não tem janela nem botão de fechar: tudo é controlado pelo menu da bandeja.
+
+## Comportamento
+- Inicia sozinho quando o Windows liga e fica esperando o celular.
+- Ícone da bandeja: cinza = desconectado, âmbar = aguardando, verde = enviando áudio, vermelho = erro.
+- Menu da bandeja: status, Conectar, Desconectar, Iniciar com o Windows, Sair.
+- **Sair** é a única forma de fechar o programa (a instalação e a desinstalação também o encerram).
+- Se der erro (ex.: áudio ainda não disponível ao ligar), tenta de novo sozinho a cada 5 segundos.
+
+## Como funciona
+1. Conecte o celular por USB com **Depuração USB** ativada e abra o AudioBridge 1.1 no celular.
+2. O PC conecta sozinho (ou use Conectar no menu da bandeja). O programa roda `adb forward tcp:47123 tcp:47123` e envia o áudio do sistema.
+
+## Protocolo (extraído do APK 1.0)
+- Cabeçalho de 12 bytes: `ABRG` + 4 bytes reservados + taxa de amostragem (uint32 little-endian).
+- Depois: PCM 16 bits, estéreo, little-endian, na mesma taxa do cabeçalho.
+
+## Testes (sem Windows nem celular)
+    pip install numpy
+    python test_protocol.py
+    python test_controller.py
+
+## Gerar o instalador
+O workflow `.github/workflows/audiobridge-windows.yml` gera o `AudioBridge-Setup-1.0.exe` e o `AudioBridge.exe` avulso, publicados no release.

@@ -1,0 +1,15 @@
+# Build / empacotamento
+build/
+dist/
+installer/
+*.spec
+__pycache__/
+*.pyc
+
+# Ambiente
+.venv/
+venv/
+
+# Áudio/IA local (nunca versionar)
+.env
+config.json
