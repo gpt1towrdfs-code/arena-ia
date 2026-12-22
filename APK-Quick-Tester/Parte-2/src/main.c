@@ -37,6 +37,7 @@
 #include <time.h>
 
 #include "apk_core.h"
+#include "miniz.h"
 
 /* ------------------------------------------------------------------ */
 /* IDs dos controles                                                   */
@@ -93,6 +94,11 @@
 
 /* mensagem refletida pelo ListView para o owner-draw do cabeçalho */
 #define OCM_DRAWITEM (WM_DRAWITEM + 0x2000)
+
+/* mensagens da thread de EXECUÇÃO do APK -> UI (Parte 5) */
+#define WM_APP_RUN_LOG  (WM_APP + 4)   /* lp = wchar_t* (heap; UI libera)  */
+#define WM_APP_RUN_OK   (WM_APP + 5)   /* wp = 1: app rodando; 0: instalado */
+#define WM_APP_RUN_FAIL (WM_APP + 6)   /* wp = 1: mostrar ajuda p/ instalar */
 
 typedef struct {
     char apk[APK_PATH_LEN];
@@ -168,6 +174,11 @@ static char     g_hwIgpuName[160] = { 0 };
 static int      g_ramPct  = 60;   /* % da RAM que o programa pode usar (10..100) */
 static int      g_prioSel = 1;    /* 0=baixa 1=normal 2=alta                     */
 static BOOL     g_gpuOn   = FALSE;/* aceleração por GPU (se houver dedicada)     */
+
+/* execução do APK (Parte 5) */
+static volatile LONG g_running = 0;
+static char     g_runPkg[APK_NAME_LEN] = { 0 };   /* pacote do APK executado */
+static char     g_runEnv[128]          = { 0 };   /* ambiente usado (adb/emulador) */
 
 static const wchar_t *g_tabNames[4] = {
     L"Carregar APK", L"Saves & Aplicativos Salvos", L"Temas", L"Opções & Desempenho"
@@ -1358,6 +1369,581 @@ static LRESULT CALLBACK TabProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
     return DefSubclassProc(h, msg, wp, lp);
 }
 
+/* ==================================================================== */
+/* PARTE 5 — EXECUÇÃO DO APK                                            */
+/*                                                                      */
+/* Um .EXE nativo não contém o Android dentro dele. Para RODAR o APK    */
+/* de verdade, o programa usa o ambiente Android disponível no PC:      */
+/*   1) adb (Android platform-tools) + dispositivo: celular conectado   */
+/*      com Depuração USB, WSA ou qualquer emulador já aberto           */
+/*   2) Emulador instalado (BlueStacks, LDPlayer, Nox, MEmu, MuMu) —    */
+/*      iniciado já com o APK, com limite de RAM/prioridade aplicados   */
+/* O aplicativo é aberto DIRETO (monkey/LAUNCHER): sem Play Store, sem  */
+/* tela inicial do Android. APKs ARM são executados pela camada de      */
+/* tradução ARM→x86 do próprio ambiente.                                */
+/* ==================================================================== */
+
+static void RunLogF(const wchar_t *fmt, ...)
+{
+    wchar_t buf[600];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnwprintf(buf, 599, fmt, ap);
+    va_end(ap);
+    buf[599] = 0;
+    if (g_hwnd) {
+        size_t n = lstrlenW(buf) + 1;
+        wchar_t *heap = (wchar_t *)malloc(n * sizeof(wchar_t));
+        if (heap) {
+            memcpy(heap, buf, n * sizeof(wchar_t));
+            PostMessageW(g_hwnd, WM_APP_RUN_LOG, 0, (LPARAM)heap);
+        }
+    }
+}
+
+/* ---- executa um processo capturando a saída ---- */
+typedef struct { HANDLE hRead; HANDLE hProc; } ChildOut;
+
+static BOOL StartCapture(const wchar_t *cmdline, ChildOut *co, DWORD priorityClass)
+{
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    sa.lpSecurityDescriptor = NULL;
+    HANDLE outR = NULL, outW = NULL;
+    if (!CreatePipe(&outR, &outW, &sa, 0)) return FALSE;
+    SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = outW;
+    si.hStdError  = outW;
+
+    wchar_t cmd[2800];
+    lstrcpynW(cmd, cmdline, 2800);
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, TRUE,
+                        CREATE_NO_WINDOW | priorityClass, NULL, NULL, &si, &pi)) {
+        CloseHandle(outR);
+        CloseHandle(outW);
+        return FALSE;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(outW);
+    co->hRead = outR;
+    co->hProc = pi.hProcess;
+    return TRUE;
+}
+
+/* lê toda a saída até o fim (malloc UTF-8; caller libera); exitCode opcional */
+static char *RunCapture(const wchar_t *cmdline, DWORD *exitCode,
+                        DWORD priorityClass, DWORD waitMs)
+{
+    ChildOut co;
+    memset(&co, 0, sizeof(co));
+    if (!StartCapture(cmdline, &co, priorityClass)) return NULL;
+
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    char tmp[4096];
+    DWORD n = 0;
+    for (;;) {
+        if (!ReadFile(co.hRead, tmp, sizeof(tmp), &n, NULL) || n == 0) break;
+        if (len + n + 1 > cap) {
+            cap = (len + (size_t)n + 1) * 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (!nb) break;
+            buf = nb;
+        }
+        memcpy(buf + len, tmp, n);
+        len += (size_t)n;
+        buf[len] = 0;
+    }
+    WaitForSingleObject(co.hProc, waitMs);
+    if (exitCode) {
+        DWORD ec = 0;
+        GetExitCodeProcess(co.hProc, &ec);
+        *exitCode = ec;
+    }
+    CloseHandle(co.hRead);
+    CloseHandle(co.hProc);
+    if (!buf) { buf = (char *)malloc(1); if (buf) buf[0] = 0; }
+    return buf;
+}
+
+/* ---- adb (Android platform-tools) ---- */
+static BOOL FindAdb(char *out, size_t sz)
+{
+    wchar_t found[MAX_PATH];
+    if (SearchPathW(NULL, L"adb.exe", NULL, MAX_PATH, found, NULL)) {
+        char *u8 = apk_wide_to_utf8(found);
+        if (u8) { snprintf(out, sz, "%s", u8); free(u8); return TRUE; }
+    }
+    wchar_t base[512];
+    static const struct { const wchar_t *env; const wchar_t *sub; } cands[] = {
+        { L"LOCALAPPDATA",  L"\\Android\\Sdk\\platform-tools\\adb.exe" },
+        { L"ANDROID_HOME",  L"\\platform-tools\\adb.exe" },
+        { L"ANDROID_SDK_ROOT", L"\\platform-tools\\adb.exe" },
+        { L"ProgramData",   L"\\Android\\Sdk\\platform-tools\\adb.exe" },
+    };
+    int i;
+    for (i = 0; i < 4; i++) {
+        if (!GetEnvironmentVariableW(cands[i].env, base, 512)) continue;
+        wchar_t full[1024];
+        lstrcpynW(full, base, 1024);
+        lstrcatW(full, cands[i].sub);
+        char *u8 = apk_wide_to_utf8(full);
+        if (u8) {
+            if (apk_path_exists(u8)) { snprintf(out, sz, "%s", u8); free(u8); return TRUE; }
+            free(u8);
+        }
+    }
+    static const char *hard[] = {
+        "C:/Android/platform-tools/adb.exe",
+        "C:/platform-tools/adb.exe",
+        "C:/adb/adb.exe"
+    };
+    int h;
+    for (h = 0; h < 3; h++)
+        if (apk_path_exists(hard[h])) { snprintf(out, sz, "%s", hard[h]); return TRUE; }
+    return FALSE;
+}
+
+static BOOL AdbDevices(const char *adb, char *serialOut, size_t sz)
+{
+    wchar_t *wa = apk_utf8_to_wide(adb);
+    if (!wa) return FALSE;
+    wchar_t cmd[APK_PATH_LEN + 64];
+    _snwprintf(cmd, APK_PATH_LEN + 63, L"\"%s\" devices", wa);
+    free(wa);
+    char *out = RunCapture(cmd, NULL, NORMAL_PRIORITY_CLASS, 30000);
+    if (!out) return FALSE;
+    BOOL ok = FALSE;
+    char *line = strtok(out, "\r\n");
+    while (line) {
+        char *tab = strstr(line, "\tdevice");
+        if (tab && tab != line) {
+            *tab = 0;
+            snprintf(serialOut, sz, "%s", line);
+            ok = TRUE;
+            break;
+        }
+        line = strtok(NULL, "\r\n");
+    }
+    free(out);
+    return ok;
+}
+
+static void AdbConnect(const char *adb, int port)
+{
+    wchar_t *wa = apk_utf8_to_wide(adb);
+    if (!wa) return;
+    wchar_t cmd[APK_PATH_LEN + 96];
+    _snwprintf(cmd, APK_PATH_LEN + 95, L"\"%s\" connect 127.0.0.1:%d", wa, port);
+    free(wa);
+    char *out = RunCapture(cmd, NULL, NORMAL_PRIORITY_CLASS, 20000);
+    free(out);
+}
+
+/* ---- nome do pacote dentro do APK (AndroidManifest.xml binário) ---- */
+static unsigned ax16(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
+static unsigned ax32(const unsigned char *p)
+{
+    return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+}
+
+typedef struct { wchar_t **ws; int n; } AxPool;
+
+static void AxPoolFree(AxPool *p)
+{
+    int i;
+    for (i = 0; i < p->n; i++) free(p->ws[i]);
+    free(p->ws);
+    p->ws = NULL;
+    p->n = 0;
+}
+
+static BOOL AxPoolParse(const unsigned char *c, unsigned csize, AxPool *pp)
+{
+    unsigned hdrSize = ax16(c + 2);
+    unsigned count = ax32(c + 8);
+    unsigned flags = ax32(c + 16);
+    unsigned stringsStart = ax32(c + 20);
+    int utf8 = (flags & 0x100) != 0;
+    if (hdrSize < 28 || stringsStart >= csize || csize < hdrSize) return FALSE;
+
+    pp->ws = (wchar_t **)calloc(count ? count : 1, sizeof(wchar_t *));
+    if (!pp->ws) return FALSE;
+    pp->n = (int)count;
+
+    const unsigned char *offs = c + hdrSize;
+    const unsigned char *data = c + stringsStart;
+    unsigned i;
+    for (i = 0; i < count; i++) {
+        pp->ws[i] = NULL;
+        if (hdrSize + 4 * (i + 1) > csize) continue;
+        const unsigned char *s = data + ax32(offs + 4 * i);
+        if (s < data || s >= c + csize) continue;
+        if (utf8) {
+            unsigned dl = s[0];
+            if (dl & 0x80) { dl = ((dl & 0x7f) << 8) | s[1]; s += 1; }
+            s += 1;
+            unsigned bl = s[0];
+            if (bl & 0x80) { bl = ((bl & 0x7f) << 8) | s[1]; s += 1; }
+            s += 1;
+            if (s + bl > c + csize) continue;
+            int wn = MultiByteToWideChar(CP_UTF8, 0, (const char *)s, (int)bl, NULL, 0);
+            if (wn > 0) {
+                wchar_t *w = (wchar_t *)malloc((wn + 1) * sizeof(wchar_t));
+                if (w) {
+                    MultiByteToWideChar(CP_UTF8, 0, (const char *)s, (int)bl, w, wn);
+                    w[wn] = 0;
+                    pp->ws[i] = w;
+                }
+            }
+        } else {
+            unsigned len = ax16(s);
+            s += 2;
+            if (len & 0x8000) { len = ((len & 0x7fff) << 16) | ax16(s); s += 2; }
+            if (s + 2 * len > c + csize) continue;
+            wchar_t *w = (wchar_t *)malloc(((size_t)len + 1) * sizeof(wchar_t));
+            if (w) {
+                memcpy(w, s, 2 * (size_t)len);
+                w[len] = 0;
+                pp->ws[i] = w;
+            }
+        }
+    }
+    return TRUE;
+}
+
+static BOOL AxmlPackageName(const unsigned char *buf, size_t bsz, char *out, size_t osz)
+{
+    if (bsz < 16 || ax16(buf) != 0x0003) return FALSE;   /* RES_XML_TYPE */
+    unsigned off = 8;
+    AxPool pool;
+    memset(&pool, 0, sizeof(pool));
+    BOOL found = FALSE;
+
+    if (off + 8 > bsz) return FALSE;
+    unsigned ctype = ax16(buf + off);
+    unsigned csize = ax32(buf + off + 4);
+    if (ctype == 0x0001 && csize >= 28 && off + csize <= bsz &&
+        AxPoolParse(buf + off, csize, &pool)) {
+        unsigned p = off + csize;
+        while (p + 8 <= bsz) {
+            unsigned t = ax16(buf + p);
+            unsigned s = ax32(buf + p + 4);
+            if (s < 8 || p + s > bsz) break;
+            if (t == 0x0102) {                      /* START_ELEMENT (manifest) */
+                const unsigned char *node = buf + p;
+                if (p + 36 <= bsz) {
+                    unsigned hdrSize2 = ax16(node + 2);      /* 16 */
+                    unsigned attrStart = ax16(node + 24);    /* relativo ao fim do header */
+                    unsigned attrSize  = ax16(node + 26);
+                    unsigned attrCount = ax16(node + 28);
+                    unsigned a;
+                    for (a = 0; a < attrCount && !found; a++) {
+                        const unsigned char *at = node + hdrSize2
+                                                  + (size_t)attrStart + (size_t)a * attrSize;
+                        if (at + 20 > buf + bsz) break;
+                        unsigned nameIdx = ax32(at + 4);
+                        unsigned valType = at[15];
+                        unsigned valData = ax32(at + 16);
+                        if (nameIdx < (unsigned)pool.n && pool.ws[nameIdx] &&
+                            wcscmp(pool.ws[nameIdx], L"package") == 0 &&
+                            valType == 3 /* STRING */ &&
+                            valData < (unsigned)pool.n && pool.ws[valData]) {
+                            char *u8 = apk_wide_to_utf8(pool.ws[valData]);
+                            if (u8) {
+                                snprintf(out, osz, "%s", u8);
+                                free(u8);
+                                found = TRUE;
+                            }
+                        }
+                    }
+                }
+                break;                               /* só o primeiro elemento interessa */
+            }
+            p += s;
+        }
+    }
+    AxPoolFree(&pool);
+    return found;
+}
+
+static BOOL ApkGetPackageName(const char *apkPath, char *pkgOut, size_t sz)
+{
+    mz_zip_archive z;
+    memset(&z, 0, sizeof(z));
+    if (!mz_zip_reader_init_file(&z, apkPath, 0)) return FALSE;
+    int idx = mz_zip_reader_locate_file(&z, "AndroidManifest.xml", NULL, 0);
+    if (idx < 0) { mz_zip_reader_end(&z); return FALSE; }
+    size_t msz = 0;
+    void *m = mz_zip_reader_extract_to_heap(&z, (mz_uint)idx, &msz, 0);
+    mz_zip_reader_end(&z);
+    if (!m) return FALSE;
+    BOOL ok = AxmlPackageName((const unsigned char *)m, msz, pkgOut, sz);
+    mz_free(m);
+    return ok;
+}
+
+/* ---- emuladores Android conhecidos ---- */
+typedef struct { char exe[APK_PATH_LEN]; char name[64]; } EmuInfo;
+
+static BOOL FindEmulator(EmuInfo *e)
+{
+    static const struct { const wchar_t *sub; const char *name; } tabs[] = {
+        { L"\\BlueStacks_nxt\\HD-Player.exe",                              "BlueStacks 5" },
+        { L"\\BlueStacks\\HD-Player.exe",                                  "BlueStacks 5" },
+        { L"\\leidian\\LDPlayer9\\dnplayer.exe",                           "LDPlayer 9" },
+        { L"\\LDPlayer\\LDPlayer9\\dnplayer.exe",                          "LDPlayer 9" },
+        { L"\\leidian\\LDPlayer4\\dnplayer.exe",                           "LDPlayer 4" },
+        { L"\\Nox\\bin\\Nox.exe",                                          "NoxPlayer" },
+        { L"\\Microvirt\\MEmu\\Memu.exe",                                  "MEmu" },
+        { L"\\Netease\\MuMuPlayer-12.0\\shell\\MuMuPlayer.exe",            "MuMu Player 12" },
+        { L"\\Netease\\MuMu\\emulator\\nemu\\EmulatorShell\\MuMuPlayer.exe","MuMu Player" }
+    };
+    wchar_t pf[512] = { 0 }, pf86[512] = { 0 };
+    GetEnvironmentVariableW(L"ProgramFiles", pf, 512);
+    GetEnvironmentVariableW(L"ProgramFiles(x86)", pf86, 512);
+    int i;
+    for (i = 0; i < 9; i++) {
+        if (pf[0]) {
+            wchar_t full[1024];
+            lstrcpynW(full, pf, 1024);
+            lstrcatW(full, tabs[i].sub);
+            char *u8 = apk_wide_to_utf8(full);
+            if (u8) {
+                if (apk_path_exists(u8)) {
+                    snprintf(e->exe, sizeof(e->exe), "%s", u8);
+                    snprintf(e->name, sizeof(e->name), "%s", tabs[i].name);
+                    free(u8);
+                    return TRUE;
+                }
+                free(u8);
+            }
+        }
+        if (pf86[0]) {
+            wchar_t full[1024];
+            lstrcpynW(full, pf86, 1024);
+            lstrcatW(full, tabs[i].sub);
+            char *u8 = apk_wide_to_utf8(full);
+            if (u8) {
+                if (apk_path_exists(u8)) {
+                    snprintf(e->exe, sizeof(e->exe), "%s", u8);
+                    snprintf(e->name, sizeof(e->name), "%s", tabs[i].name);
+                    free(u8);
+                    return TRUE;
+                }
+                free(u8);
+            }
+        }
+    }
+    return FALSE;
+}
+
+/* ---- aplica limite de RAM (Job Object) + prioridade de CPU ---- */
+static void ApplyPerfToProcess(HANDLE hProc)
+{
+    DWORD prio = g_prioSel == 0 ? IDLE_PRIORITY_CLASS :
+                 g_prioSel == 2 ? HIGH_PRIORITY_CLASS : NORMAL_PRIORITY_CLASS;
+    SetPriorityClass(hProc, prio);
+
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION ji;
+        memset(&ji, 0, sizeof(ji));
+        uint64_t lim = g_hwRamBytes * (uint64_t)g_ramPct / 100;
+        if (lim < 256ULL * 1024 * 1024) lim = 256ULL * 1024 * 1024;  /* mínimo seguro */
+        ji.ProcessMemoryLimit = (SIZE_T)lim;
+        ji.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &ji, sizeof(ji)))
+            AssignProcessToJobObject(job, hProc);
+        /* o handle do job permanece aberto de propósito: a associação
+           dura enquanto o programa estiver rodando */
+    }
+}
+
+static void LaunchEmulatorWithApk(const EmuInfo *emu, const char *apk)
+{
+    wchar_t *wexe = apk_utf8_to_wide(emu->exe);
+    wchar_t *wapk = apk_utf8_to_wide(apk);
+    if (!wexe || !wapk) { free(wexe); free(wapk); return; }
+
+    wchar_t cmd[APK_PATH_LEN * 2 + 64];
+    _snwprintf(cmd, APK_PATH_LEN * 2 + 63, L"\"%s\" \"%s\"", wexe, wapk);
+    free(wexe);
+    free(wapk);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE,
+                       CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
+        ApplyPerfToProcess(pi.hProcess);
+        RunLogF(L"Limite de RAM (%d%%) e prioridade de CPU aplicados ao %hs.",
+                g_ramPct, emu->name);
+        CloseHandle(pi.hThread);
+        ResumeThread(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+}
+
+static void RunAdbInstallAndLaunch(const char *adb, const char *dev,
+                                   const char *apk, BOOL havePkg)
+{
+    wchar_t *wa = apk_utf8_to_wide(adb);
+    wchar_t *wd = apk_utf8_to_wide(dev);
+    wchar_t *wk = apk_utf8_to_wide(apk);
+    if (!wa || !wd || !wk) { free(wa); free(wd); free(wk); return; }
+
+    wchar_t cmd[APK_PATH_LEN * 2 + 256];
+    DWORD ec;
+    RunLogF(L"Instalando o APK no dispositivo %hs (pode levar alguns minutos)...", dev);
+    _snwprintf(cmd, APK_PATH_LEN * 2 + 255,
+               L"\"%s\" -s \"%s\" install -r \"%s\"", wa, wd, wk);
+    char *out = RunCapture(cmd, &ec, NORMAL_PRIORITY_CLASS, 900000);
+    if (!out || !strstr(out, "Success")) {
+        RunLogF(L"Falha ao instalar o APK via adb.");
+        if (out && out[0]) {
+            char tail[300];
+            snprintf(tail, sizeof(tail), "%s",
+                     strlen(out) > 280 ? out + strlen(out) - 280 : out);
+            char *nl;
+            for (nl = tail; *nl; nl++) if (*nl == '\r' || *nl == '\n') *nl = ' ';
+            RunLogF(L"Detalhe: %hs", tail);
+        }
+        free(out);
+        free(wa); free(wd); free(wk);
+        PostMessageW(g_hwnd, WM_APP_RUN_FAIL, 0, 0);
+        return;
+    }
+    free(out);
+    RunLogF(L"APK instalado com sucesso no dispositivo!");
+
+    if (havePkg && g_runPkg[0]) {
+        RunLogF(L"Iniciando o aplicativo direto na tela do app (sem menu do Android)...");
+        _snwprintf(cmd, APK_PATH_LEN * 2 + 255,
+                   L"\"%s\" -s \"%s\" shell monkey -p %hs -c android.intent.category.LAUNCHER 1",
+                   wa, wd, g_runPkg);
+        out = RunCapture(cmd, &ec, NORMAL_PRIORITY_CLASS, 60000);
+        BOOL ok = out && strstr(out, "Events injected: 1") != NULL;
+        free(out);
+        if (ok) {
+            snprintf(g_runEnv, sizeof(g_runEnv), "adb (%s)", dev);
+            RunLogF(L"Aplicativo Android em execução! Você já pode testá-lo.");
+            free(wa); free(wd); free(wk);
+            PostMessageW(g_hwnd, WM_APP_RUN_OK, 1, 0);
+            return;
+        }
+        RunLogF(L"O app foi instalado, mas não abri sozinho. Abra-o no dispositivo.");
+        snprintf(g_runEnv, sizeof(g_runEnv), "adb (%s)", dev);
+        free(wa); free(wd); free(wk);
+        PostMessageW(g_hwnd, WM_APP_RUN_OK, 0, 0);
+        return;
+    }
+
+    snprintf(g_runEnv, sizeof(g_runEnv), "adb (%s)", dev);
+    RunLogF(L"App instalado — abra-o no dispositivo para testar.");
+    free(wa); free(wd); free(wk);
+    PostMessageW(g_hwnd, WM_APP_RUN_OK, 0, 0);
+}
+
+static DWORD WINAPI RunThread(LPVOID p)
+{
+    char *apk = (char *)p;                    /* alocado no WM_COMMAND; liberado aqui */
+    char pkg[APK_NAME_LEN] = { 0 };
+
+    RunLogF(L"Preparando a execução do APK...");
+    BOOL havePkg = ApkGetPackageName(apk, pkg, sizeof(pkg));
+    if (havePkg) {
+        snprintf(g_runPkg, sizeof(g_runPkg), "%s", pkg);
+        RunLogF(L"Pacote do aplicativo: %hs", pkg);
+    } else {
+        g_runPkg[0] = 0;
+        RunLogF(L"Não li o nome do pacote (o APK será instalado mesmo assim).");
+    }
+    RunLogF(L"Preferências: RAM %d%%, prioridade de CPU %hs, GPU %hs. "
+            L"APKs ARM usam a tradução ARM→x86 do ambiente Android.",
+            g_ramPct,
+            g_prioSel == 0 ? "baixa" : g_prioSel == 2 ? "alta" : "normal",
+            g_gpuOn ? "ativada" : "desativada");
+
+    /* 1) adb + dispositivo Android (celular USB / WSA / emulador aberto) */
+    char adb[APK_PATH_LEN] = { 0 };
+    BOOL haveAdb = FindAdb(adb, sizeof(adb));
+    char dev[96] = { 0 };
+    BOOL haveDev = FALSE;
+
+    if (haveAdb) {
+        RunLogF(L"adb encontrado: %hs", adb);
+        haveDev = AdbDevices(adb, dev, sizeof(dev));
+        if (!haveDev) {
+            static const int ports[] = { 5555, 5556, 62001, 62025, 21503, 7555, 16384, 5855 };
+            int i;
+            for (i = 0; i < 8 && !haveDev; i++) {
+                RunLogF(L"Procurando ambiente Android em 127.0.0.1:%d ...", ports[i]);
+                AdbConnect(adb, ports[i]);
+                haveDev = AdbDevices(adb, dev, sizeof(dev));
+            }
+        }
+    } else {
+        RunLogF(L"adb (platform-tools) não encontrado no PC.");
+    }
+
+    if (haveDev) {
+        RunLogF(L"Dispositivo Android encontrado: %hs", dev);
+        RunAdbInstallAndLaunch(adb, dev, apk, havePkg);
+        free(apk);
+        return 0;
+    }
+
+    /* 2) emulador instalado: inicia já com o APK */
+    EmuInfo emu;
+    if (FindEmulator(&emu)) {
+        RunLogF(L"Emulador encontrado: %hs — iniciando com o APK...", emu.name);
+        LaunchEmulatorWithApk(&emu, apk);
+
+        if (haveAdb) {
+            RunLogF(L"Aguardando o emulador ficar pronto para instalar/abrir o app...");
+            static const int ports[] = { 5555, 5556, 62001, 62025, 21503, 7555, 16384 };
+            int tent, i;
+            for (tent = 0; tent < 12; tent++) {
+                Sleep(2500);
+                for (i = 0; i < 7 && !haveDev; i++) {
+                    AdbConnect(adb, ports[i]);
+                    haveDev = AdbDevices(adb, dev, sizeof(dev));
+                }
+                if (haveDev) break;
+            }
+            if (haveDev) {
+                RunAdbInstallAndLaunch(adb, dev, apk, havePkg);
+                free(apk);
+                return 0;
+            }
+        }
+        snprintf(g_runEnv, sizeof(g_runEnv), "%s", emu.name);
+        RunLogF(L"APK entregue ao %hs. Se ele não instalar sozinho, arraste o APK "
+                L"para dentro do emulador.", emu.name);
+        PostMessageW(g_hwnd, WM_APP_RUN_OK, 0, 0);
+        free(apk);
+        return 0;
+    }
+
+    /* 3) nada disponível: orienta o usuário */
+    RunLogF(L"Nenhum ambiente Android disponível neste PC.");
+    PostMessageW(g_hwnd, WM_APP_RUN_FAIL, 1, 0);
+    free(apk);
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* janela principal                                                    */
 /* ------------------------------------------------------------------ */
@@ -1402,7 +1988,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         /* ABA 1 */
         g_lblParte = MkStatic(hwnd, IDC_LBL_PARTE,
-            L"Parte 4 de 5 (temas, extração, saves e desempenho)", g_fontSmall);
+            L"Parte 5 de 5 — versão final: extrai, executa APKs, temas e desempenho", g_fontSmall);
         g_drop = CreateWindowW(L"APKQuickTesterDropArea", NULL,
                                WS_CHILD | WS_VISIBLE, 0, 0, 10, 10,
                                hwnd, (HMENU)(INT_PTR)IDC_DROP, NULL, NULL);
@@ -1413,7 +1999,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_lblStatus = MkStatic(hwnd, IDC_LBL_STATUS,
             L"Nenhum arquivo solto ainda. Arraste um APK para a área acima.", g_fontH);
         g_lblInfo = MkStatic(hwnd, IDC_LBL_INFO,
-            L"Aguardando as próximas etapas (executar o APK).", g_fontSmall);
+            L"Arraste um APK, aguarde a extração e clique em Iniciar para executar.", g_fontSmall);
         g_prog = CreateWindowW(PROGRESS_CLASSW, NULL,
                                WS_CHILD | PBS_SMOOTH, 0, 0, 10, 10,
                                hwnd, (HMENU)(INT_PTR)IDC_PROGRESS, NULL, NULL);
@@ -1583,16 +2169,46 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         switch (LOWORD(wp)) {
         case IDC_BTN_INICIAR:
             if (!IsWindowEnabled(g_btnIniciar)) break;
-            SetTextF(g_lblStatus, L"Iniciar: execução do APK chega nas próximas partes.");
             {
-                wchar_t msg[1400];
-                _snwprintf(msg, 1399,
-                    L"A execução do APK será implementada em uma das próximas partes.\n\n"
-                    L"APK carregado: %hs\nPasta extraída: %hs\\%hs\n\n"
-                    L"Tudo pronto: o APK já está detectado, extraído e salvo.",
-                    g_lastName, g_appsDir, g_lastFolder);
-                msg[1399] = 0;
-                MessageBoxW(hwnd, msg, L"Iniciar", MB_ICONINFORMATION | MB_OK);
+                /* caminho do APK salvo referente ao último extraído */
+                char apkPath[APK_PATH_LEN] = { 0 };
+                int i;
+                for (i = 0; i < g_count; i++) {
+                    if (strcmp(g_apps[i].folder, g_lastFolder) == 0) {
+                        snprintf(apkPath, sizeof(apkPath), "%s", g_apps[i].apk_path);
+                        break;
+                    }
+                }
+                if (!apkPath[0] || !apk_path_exists(apkPath)) {
+                    MessageBoxW(hwnd,
+                        L"Nenhum APK carregado nesta sessão.\n\n"
+                        L"Arraste um APK para a área da ABA 1 e aguarde a extração "
+                        L"para habilitar o botão Iniciar.",
+                        L"APK Quick Tester", MB_ICONINFORMATION | MB_OK);
+                    break;
+                }
+                if (InterlockedCompareExchange(&g_running, 1, 0) != 0) {
+                    MessageBoxW(hwnd, L"Já existe uma execução em andamento.",
+                                L"APK Quick Tester", MB_ICONINFORMATION | MB_OK);
+                    break;
+                }
+                EnableWindow(g_btnIniciar, FALSE);
+                SetTextF(g_lblStatus, L"Iniciando execução do APK...");
+                SetTextF(g_lblInfo, L"Acompanhe o progresso nas mensagens abaixo.");
+                char *copy = (char *)malloc(APK_PATH_LEN);
+                if (!copy) { g_running = 0; EnableWindow(g_btnIniciar, TRUE); break; }
+                memcpy(copy, apkPath, APK_PATH_LEN);
+                HANDLE th = CreateThread(NULL, 0, RunThread, copy, 0, NULL);
+                if (th) {
+                    CloseHandle(th);
+                } else {
+                    free(copy);
+                    g_running = 0;
+                    EnableWindow(g_btnIniciar, TRUE);
+                    InvalidateRect(g_btnIniciar, NULL, TRUE);
+                    MessageBoxW(hwnd, L"Não foi possível iniciar a execução.",
+                                L"APK Quick Tester", MB_ICONERROR | MB_OK);
+                }
             }
             break;
         case IDC_BTN_REFRESH:
@@ -1726,7 +2342,7 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         EnableWindow(g_btnIniciar, TRUE);
         InvalidateRect(g_btnIniciar, NULL, TRUE);
         SetTextF(g_lblStatus,
-            L"APK extraído com sucesso! O botão Iniciar está ativo (executar nas próximas partes).");
+            L"APK extraído com sucesso! Clique em Iniciar para executá-lo.");
         {
             char full[APK_PATH_LEN];
             snprintf(full, sizeof(full), "%s/%s", g_appsDir, g_lastFolder);
@@ -1772,6 +2388,71 @@ static LRESULT CALLBACK MainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetBkMode((HDC)wp, TRANSPARENT);
         SetTextColor((HDC)wp, g_c.text);
         return (LRESULT)g_panelBrush;
+
+    case WM_APP_RUN_LOG:
+        if (lp) {
+            SetTextF(g_lblStatus, L"%s", (const wchar_t *)lp);
+            free((void *)lp);
+        }
+        return 0;
+
+    case WM_APP_RUN_OK:
+        g_running = 0;
+        EnableWindow(g_btnIniciar, TRUE);
+        InvalidateRect(g_btnIniciar, NULL, TRUE);
+        {
+            /* registro de execução na ABA 2 (lista de saves) */
+            char dir[APK_PATH_LEN];
+            snprintf(dir, sizeof(dir), "%s/%s", g_savesDir, g_lastFolder);
+            apk_mkdirs(dir);
+            char rec[APK_PATH_LEN];
+            snprintf(rec, sizeof(rec), "%s/execucao.txt", dir);
+            FILE *f = apk_fopen_utf8(rec, "a");
+            if (f) {
+                time_t now = time(NULL);
+                char ts[64];
+                strftime(ts, sizeof(ts), "%d/%m/%Y %H:%M:%S", localtime(&now));
+                fprintf(f, "[%s] APK %hs executado via %hs (pacote: %hs)\n",
+                        ts, g_lastName, g_runEnv, g_runPkg);
+                fclose(f);
+            }
+        }
+        RefreshSavesList();
+        if (wp == 1) {
+            SetTextF(g_lblStatus, L"Aplicativo Android em execução! Teste-o agora e procure bugs.");
+            SetTextF(g_lblInfo, L"Pacote: %hs — ambiente: %hs", g_runPkg, g_runEnv);
+        } else {
+            SetTextF(g_lblStatus, L"APK instalado no ambiente Android (%hs).", g_runEnv);
+            SetTextF(g_lblInfo, L"Abra o aplicativo no dispositivo/emulador para testar.");
+        }
+        FlashWindow(hwnd, TRUE);
+        return 0;
+
+    case WM_APP_RUN_FAIL:
+        g_running = 0;
+        EnableWindow(g_btnIniciar, TRUE);
+        InvalidateRect(g_btnIniciar, NULL, TRUE);
+        if (wp == 1) {
+            if (MessageBoxW(hwnd,
+                    L"Nenhum ambiente Android foi encontrado neste computador.\n\n"
+                    L"Para executar APKs de verdade, use uma das opções:\n\n"
+                    L"1) Conecte seu CELULAR via USB com 'Depuração USB' ativada "
+                    L"(requer adb instalado)\n"
+                    L"2) Instale um emulador: BlueStacks, LDPlayer, Nox, MEmu ou MuMu\n"
+                    L"3) Instale o Android platform-tools (adb) e abra o emulador antes\n\n"
+                    L"APKs x86 e ARM são executados pela camada de tradução do ambiente.\n\n"
+                    L"Deseja abrir a página oficial de download do adb (platform-tools)?",
+                    L"APK Quick Tester", MB_ICONQUESTION | MB_YESNO) == IDYES) {
+                ShellExecuteW(hwnd, L"open",
+                    L"https://developer.android.com/tools/releases/platform-tools",
+                    NULL, NULL, SW_SHOWNORMAL);
+            }
+            SetTextF(g_lblStatus,
+                L"Não foi possível executar: instale um emulador ou conecte um celular com adb.");
+        } else {
+            SetTextF(g_lblStatus, L"A execução falhou. Veja a mensagem anterior.");
+        }
+        return 0;
 
     case WM_DESTROY:
         PostQuitMessage(0);
