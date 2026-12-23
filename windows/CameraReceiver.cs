@@ -30,11 +30,12 @@ namespace ArenaIa.PhoneWebcamTracker
         public void Start(string ip, int port)
         {
             Stop();
-            // Modo SOMENTE USB: bloqueia qualquer destino que não seja a sub-rede
-            // USB do cabo (Wi-Fi/Bluetooth nunca são usados).
-            if (!UsbLink.IsUsbSubnetAddress(ip))
+            // Modo SOMENTE USB (ADB): só se conecta ao túnel em loopback —
+            // qualquer IP direto (Wi-Fi etc.) é bloqueado.
+            if (!System.Net.IPAddress.TryParse(ip, out var target)
+                || !System.Net.IPAddress.IsLoopback(target))
             {
-                DebugLog("Conexão bloqueada (não é USB): " + ip);
+                DebugLog("Conexão bloqueada (fora do túnel ADB): " + ip);
                 ConnectionChanged?.Invoke(false);
                 return;
             }

@@ -60,10 +60,8 @@ namespace ArenaIa.PhoneWebcamTracker
             _timer.Tick += TimerTick;
             _timer.Start();
 
-            // Modo SOMENTE USB: avisa logo de início se o cabo não está ativo.
-            SetStatus(UsbLink.LocalUsbAddress() == null
-                ? "Aguardando cabo USB (Compartilhamento USB)…"
-                : "Pronto — conecte via USB");
+            // Modo SOMENTE USB (ADB): orienta desde o início.
+            SetStatus("Pronto — conecte o celular com Depuração USB e clique em Conectar");
 
             FormClosing += (s, e) =>
             {
@@ -114,8 +112,8 @@ namespace ArenaIa.PhoneWebcamTracker
             camTable.Controls.Add(statusRow, 0, 1);
 
             var netRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-            netRow.Controls.Add(new Label { Text = "IP USB:", AutoSize = true, Margin = new Padding(4, 4, 2, 0) });
-            _ipText = new TextBox { Width = 160, Margin = new Padding(0, 4, 8, 0) };
+            netRow.Controls.Add(new Label { Text = "Túnel ADB:", AutoSize = true, Margin = new Padding(4, 4, 2, 0) });
+            _ipText = new TextBox { Width = 160, Margin = new Padding(0, 4, 8, 0), ReadOnly = true };
             netRow.Controls.Add(_ipText);
             netRow.Controls.Add(new Label { Text = "Porta:", AutoSize = true, Margin = new Padding(4, 4, 2, 0) });
             _portText = new TextBox { Width = 70, Margin = new Padding(0, 4, 8, 0) };
@@ -263,8 +261,8 @@ namespace ArenaIa.PhoneWebcamTracker
 
         private void LoadConfigIntoUi()
         {
-            // Modo SOMENTE USB: um IP antigo de Wi-Fi (192.168.1.x etc.) é descartado.
-            _ipText.Text = UsbLink.IsUsbSubnetAddress(_config.PhoneIp) ? _config.PhoneIp : "";
+            // Túnel ADB: o destino é sempre o loopback encaminhado pelo cabo USB.
+            _ipText.Text = "127.0.0.1";
             _portText.Text = _config.PhonePort.ToString();
             _obsHostText.Text = _config.ObsHost;
             _obsPortText.Text = _config.ObsPort.ToString();
@@ -342,7 +340,7 @@ namespace ArenaIa.PhoneWebcamTracker
         {
             _receiver.ConnectionChanged += connected =>
             {
-                SetStatus(connected ? "Conectado via USB" : "Desconectado (USB)");
+                SetStatus(connected ? "Conectado via USB (ADB)" : "Desconectado (USB)");
             };
             _receiver.HelloReceived += hello =>
             {
@@ -432,38 +430,36 @@ namespace ArenaIa.PhoneWebcamTracker
 
         private async void Connect()
         {
-            // Modo SOMENTE USB (cabo + compartilhamento USB). Wi-Fi e Bluetooth
-            // não são utilizados — latência mínima para a imagem e os dados.
-            if (UsbLink.LocalUsbAddress() == null)
-            {
-                SetStatus("Conecte o cabo USB e ative o Compartilhamento USB (tethering) no celular");
-                return;
-            }
-
+            // Modo SOMENTE USB (ADB): monta o túnel adb reverse pelo cabo e
+            // conecta em loopback. Wi-Fi e Bluetooth nunca são usados.
             int port = int.TryParse(_portText.Text, out int p) && p > 0 ? p : 8765;
-            string typed = _ipText.Text.Trim();
-            if (typed.Length > 0 && !UsbLink.IsUsbSubnetAddress(typed))
-            {
-                SetStatus("Bloqueado: somente USB é permitido (rede 192.168.42.x do cabo)");
-                return;
-            }
 
             _btnConnect.Enabled = false;
-            SetStatus("Procurando o celular no cabo USB…");
-            IPAddress phone = await UsbLink.DiscoverPhoneAsync(typed, port);
-            _btnConnect.Enabled = true;
-            if (phone == null)
+            SetStatus("Configurando túnel ADB (USB)…");
+            try
             {
-                SetStatus("Celular não encontrado via USB — confira o cabo e o Compartilhamento USB.");
+                await AdbLink.SetupReverseAsync(port);
+            }
+            catch (AdbLink.AdbException ex)
+            {
+                SetStatus(ex.Message);
+                _btnConnect.Enabled = true;
+                return;
+            }
+            catch (Exception ex)
+            {
+                SetStatus("Falha no ADB: " + ex.Message);
+                _btnConnect.Enabled = true;
                 return;
             }
 
-            _ipText.Text = phone.ToString();
-            _config.PhoneIp = phone.ToString();
+            _ipText.Text = "127.0.0.1";
+            _config.PhoneIp = "127.0.0.1";
             _config.PhonePort = port;
             _config.Save();
-            _receiver.Start(phone.ToString(), port);
-            SetStatus("Conectando via USB…");
+            _receiver.Start("127.0.0.1", port);
+            SetStatus("Conectando via USB (ADB)…");
+            _btnConnect.Enabled = true;
         }
 
         private async Task StartVirtualCamera()

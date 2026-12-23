@@ -3,18 +3,20 @@
 Aplicação: stream de vídeo (MJPEG) + dados de rastreamento (JSON) de um **servidor
 TCP** rodando no celular para um **cliente TCP** rodando no computador Windows.
 
-## Transporte — SOMENTE USB
+## Transporte — SOMENTE USB (via ADB)
 
-- **Link**: exclusivamente **cabo USB** (USB tethering / RNDIS-NCM). **Wi-Fi e
+- **Link**: exclusivamente **cabo USB** com **Depuração USB** (adb). O PC cria
+  o túnel `adb reverse tcp:8765 tcp:8765`: o Windows conecta em `127.0.0.1:8765`
+  e o adb encaminha pelo cabo até `127.0.0.1:8765` do celular. **Wi-Fi e
   Bluetooth não são usados** — latência mínima para a imagem (MJPEG) e para as
   mensagens/dados.
-- **Protocolo**: TCP sobre a interface USB (sub-rede `192.168.42.0/24` por padrão)
+- **Blindagem**: o servidor Android escuta **apenas em loopback** (127.0.0.1) —
+  inalcançável por qualquer rede; o Windows só aceita alvos loopback (qualquer
+  IP direto é recusado em `CameraReceiver`).
 - **Porta**: `8765` (ajustável no app Windows; o celular escuta nessa porta)
-- O Android escuta **apenas no endereço da interface USB**; conexões que não
-  venham da rede USB são rejeitadas. O Windows localiza o celular varrendo a
-  sub-rede USB (gateway primeiro) e recusa IPs fora da sub-rede USB.
-- Requisitos: cabo USB conectado + **Compartilhamento de internet USB**
-  (USB tethering) ativado no celular.
+- **Requisitos**: cabo USB + **Depuração USB** ativa no celular + PC autorizado
+  (pop-up "Permitir" na primeira vez) + `adb.exe` (pasta `platform-tools` junto
+  do EXE ou no PATH).
 - Um `hello` (JSON) é enviado logo após a conexão para sincronizar a
   configuração de rastreamento/mapeamento de gestos.
 

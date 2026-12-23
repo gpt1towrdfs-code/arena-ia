@@ -31,7 +31,7 @@ O projeto tem duas partes:
 
 1. O app Android roda a câmera escolhida (frontal ou traseira), executa o rastreamento
    opcional (mãos, rosto ou ambos) e envia os quadros em **MJPEG** somente pelo
-   **cabo USB** (USB tethering — sem Wi-Fi/Bluetooth), junto com mensagens JSON de
+   **cabo USB** (túnel ADB — sem Wi-Fi/Bluetooth), junto com mensagens JSON de
    pontos de referência e gestos.
 2. O app Windows recebe o stream, desenha a sobreposição de rastreamento (quando
    ativada) e alimenta o **OBS Virtual Camera** através do `obs-websocket` — assim o
@@ -51,10 +51,10 @@ O projeto tem duas partes:
 
 ### Android (APK)
 - Detecta as câmeras **frontal e traseira** e permite escolher qual usar.
-- Captura quadros e envia ao computador **somente pelo cabo USB** (USB tethering),
+- Captura quadros e envia ao computador **somente pelo cabo USB** (túnel ADB),
   com latência mínima (MJPEG sobre TCP, protocolo com prefixo de comprimento de 4 bytes).
-- **Modo somente USB**: sem Wi-Fi e sem Bluetooth — o servidor escuta apenas na
-  interface USB e conexões de outras redes são rejeitadas.
+- **Modo somente USB (ADB)**: sem Wi-Fi e sem Bluetooth — o servidor escuta
+  apenas em loopback e só é alcançável pelo túnel `adb reverse` do cabo.
 - Define a configuração de rastreamento em uma **aba Configurações** com três opções:
   **apenas mãos**, **apenas rosto** ou **ambos**, além de ativar/desativar cada um
   individualmente.
@@ -96,16 +96,18 @@ Ações disponíveis: `none`, `volume_up`, `volume_down`, `mute_toggle`, `play_p
 ### 1. No celular (Galaxy M2)
 1. Instale `app-release.apk` (permita a instalação de APKs de fontes desconhecidas).
 2. Abra o app, conceda a permissão de câmera.
-3. Conecte o **cabo USB** no computador e ative o **Compartilhamento de internet USB**
-   (USB tethering) nas configurações do celular.
+3. Ative a **Depuração USB** (Configurações → Sobre o celular → toque 7× em
+   "Número da construção" → voltar → Opções do desenvolvedor → **Depuração USB**)
+   e conecte o **cabo USB** no computador; autorize o PC no pop-up ("Permitir").
 4. Aba **Câmera**: escolha a câmera frontal ou traseira e toque em **Iniciar Stream**
-   (o app só inicia com o USB ativo).
-5. Anote o **IP USB** exibido na tela (ex.: `192.168.42.128`).
+   (o app só inicia com a Depuração USB ativa).
+5. Confirme o **IP USB: 127.0.0.1 (túnel ADB)** na tela.
 
 ### 2. No computador (Windows)
 1. Execute `PhoneWebcamTracker.exe`.
-2. Aba **Câmera**: toque em **Conectar** — o app localiza o celular automaticamente
-   no cabo USB (porta `8765`); IPs fora da rede USB são bloqueados.
+2. Coloque a pasta `platform-tools` (com `adb.exe`) **ao lado do EXE** e, na aba
+   **Câmera**, toque em **Conectar** — o app monta o túnel `adb reverse`
+   (porta `8765`) e conecta em `127.0.0.1`; IPs diretos são bloqueados.
 3. Abra o **OBS Studio** e ative o *obs-websocket*:
    *Settings → Server → enable* (porta padrão `4455`; a senha, se definida, é
    informada no app).

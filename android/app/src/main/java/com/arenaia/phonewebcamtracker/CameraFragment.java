@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -109,13 +110,21 @@ public class CameraFragment extends Fragment {
     }
 
     private void refreshIp() {
-        // Modo SOMENTE USB: mostra o endereço da interface USB-tethering (cabo),
-        // nunca o IP do Wi-Fi. Sem USB, orienta o usuário a conectar o cabo.
-        String usbIp = StreamServer.findUsbTetherAddress();
-        if (usbIp == null) {
-            ipText.setText("USB: aguardando cabo USB…");
+        // Modo SOMENTE USB (ADB): o stream só é alcançável pelo túnel adb
+        // reverse (loopback). Avisa se a Depuração USB está desligada.
+        if (isAdbEnabled()) {
+            ipText.setText(getString(R.string.ip_label) + " 127.0.0.1 (túnel ADB)");
         } else {
-            ipText.setText(getString(R.string.ip_label) + " " + usbIp);
+            ipText.setText("USB: ative a Depuração USB");
+        }
+    }
+
+    private boolean isAdbEnabled() {
+        try {
+            return Settings.Global.getInt(requireContext().getContentResolver(),
+                    Settings.Global.ADB_ENABLED, 0) == 1;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -159,10 +168,9 @@ public class CameraFragment extends Fragment {
             requestPermission();
             return;
         }
-        // Modo SOMENTE USB: exige o cabo USB com o Compartilhamento USB ativo.
-        // Sem Wi-Fi e sem Bluetooth — latência mínima para a imagem e os dados.
-        if (StreamServer.findUsbTetherAddress() == null) {
-            setStatus("Conecte o cabo USB e ative o Compartilhamento USB (tethering)");
+        // Modo SOMENTE USB (ADB): exige a Depuração USB para o túnel do cabo.
+        if (!isAdbEnabled()) {
+            setStatus("Ative a Depuração USB (opções de desenvolvedor) e reconecte o cabo");
             return;
         }
         try {
