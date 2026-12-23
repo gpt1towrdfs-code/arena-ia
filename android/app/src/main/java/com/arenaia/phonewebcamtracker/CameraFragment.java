@@ -1,10 +1,8 @@
 package com.arenaia.phonewebcamtracker;
 
 import android.Manifest;
-import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -111,13 +109,13 @@ public class CameraFragment extends Fragment {
     }
 
     private void refreshIp() {
-        try {
-            WifiManager wm = (WifiManager) requireContext().getSystemService(Context.WIFI_SERVICE);
-            int ip = wm != null ? wm.getConnectionInfo().getIpAddress() : 0;
-            String text = ip == 0 ? "—" : String.format("%d.%d.%d.%d",
-                    (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
-            ipText.setText(getString(R.string.ip_label) + " " + text);
-        } catch (Exception ignored) {
+        // Modo SOMENTE USB: mostra o endereço da interface USB-tethering (cabo),
+        // nunca o IP do Wi-Fi. Sem USB, orienta o usuário a conectar o cabo.
+        String usbIp = StreamServer.findUsbTetherAddress();
+        if (usbIp == null) {
+            ipText.setText("USB: aguardando cabo USB…");
+        } else {
+            ipText.setText(getString(R.string.ip_label) + " " + usbIp);
         }
     }
 
@@ -159,6 +157,12 @@ public class CameraFragment extends Fragment {
         }
         if (!hasCameraPermission()) {
             requestPermission();
+            return;
+        }
+        // Modo SOMENTE USB: exige o cabo USB com o Compartilhamento USB ativo.
+        // Sem Wi-Fi e sem Bluetooth — latência mínima para a imagem e os dados.
+        if (StreamServer.findUsbTetherAddress() == null) {
+            setStatus("Conecte o cabo USB e ative o Compartilhamento USB (tethering)");
             return;
         }
         try {

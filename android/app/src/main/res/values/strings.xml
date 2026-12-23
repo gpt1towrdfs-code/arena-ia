@@ -14,7 +14,7 @@
     <string name="status_idle">Inativo</string>
     <string name="status_streaming">Transmitindo…</string>
     <string name="status_no_client">Aguardando conexão do computador…</string>
-    <string name="ip_label">IP (Wi-Fi):</string>
+    <string name="ip_label">IP USB:</string>
     <string name="permission_needed">Permissão de câmera necessária</string>
 
     <!-- Config tab -->

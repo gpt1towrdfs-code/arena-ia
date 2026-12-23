@@ -18,7 +18,7 @@ O projeto tem duas partes:
  ┌──────────────────────────────────────────────┐              ┌────────────────────────────────┐
  │  Camera2 (frontal/traseira)                    │              │  PhoneWebcamTracker.exe         │
  │        │ YUV frames                            │              │  ├─ TCP client (porta 8765)    │
- │        ▼                                        │   Wi-Fi LAN   │  ├─ Overlay de gestos (opcional)│
+ │        ▼                                        │  USB (cabo)   │  ├─ Overlay de gestos (opcional)│
  │  CameraController + ImageConverter             │ ────────────► │  ├─ Ações de gestos (user32)   │
  │        │ ARGB frames                            │  MJPEG + JSON │  └─ OBS Virtual Camera         │
  │        ▼                                        │              │        │                       │
@@ -30,8 +30,9 @@ O projeto tem duas partes:
 ```
 
 1. O app Android roda a câmera escolhida (frontal ou traseira), executa o rastreamento
-   opcional (mãos, rosto ou ambos) e envia os quadros em **MJPEG** pela rede local
-   (Wi-Fi), junto com mensagens JSON de pontos de referência e gestos.
+   opcional (mãos, rosto ou ambos) e envia os quadros em **MJPEG** somente pelo
+   **cabo USB** (USB tethering — sem Wi-Fi/Bluetooth), junto com mensagens JSON de
+   pontos de referência e gestos.
 2. O app Windows recebe o stream, desenha a sobreposição de rastreamento (quando
    ativada) e alimenta o **OBS Virtual Camera** através do `obs-websocket` — assim o
    celular aparece como uma câmera comum em Zoom, Meet, OBS etc.
@@ -50,8 +51,10 @@ O projeto tem duas partes:
 
 ### Android (APK)
 - Detecta as câmeras **frontal e traseira** e permite escolher qual usar.
-- Captura quadros e envia ao computador pela rede local (Wi-Fi) com baixa latência
-  (MJPEG sobre TCP, protocolo com prefixo de comprimento de 4 bytes).
+- Captura quadros e envia ao computador **somente pelo cabo USB** (USB tethering),
+  com latência mínima (MJPEG sobre TCP, protocolo com prefixo de comprimento de 4 bytes).
+- **Modo somente USB**: sem Wi-Fi e sem Bluetooth — o servidor escuta apenas na
+  interface USB e conexões de outras redes são rejeitadas.
 - Define a configuração de rastreamento em uma **aba Configurações** com três opções:
   **apenas mãos**, **apenas rosto** ou **ambos**, além de ativar/desativar cada um
   individualmente.
@@ -93,12 +96,16 @@ Ações disponíveis: `none`, `volume_up`, `volume_down`, `mute_toggle`, `play_p
 ### 1. No celular (Galaxy M2)
 1. Instale `app-release.apk` (permita a instalação de APKs de fontes desconhecidas).
 2. Abra o app, conceda a permissão de câmera.
-3. Aba **Câmera**: escolha a câmera frontal ou traseira e toque em **Iniciar Stream**.
-4. Anote o **IP (Wi-Fi)** exibido na tela (ex.: `192.168.1.10`).
+3. Conecte o **cabo USB** no computador e ative o **Compartilhamento de internet USB**
+   (USB tethering) nas configurações do celular.
+4. Aba **Câmera**: escolha a câmera frontal ou traseira e toque em **Iniciar Stream**
+   (o app só inicia com o USB ativo).
+5. Anote o **IP USB** exibido na tela (ex.: `192.168.42.128`).
 
 ### 2. No computador (Windows)
 1. Execute `PhoneWebcamTracker.exe`.
-2. Aba **Câmera**: preencha o IP do celular (porta `8765`) e toque em **Conectar**.
+2. Aba **Câmera**: toque em **Conectar** — o app localiza o celular automaticamente
+   no cabo USB (porta `8765`); IPs fora da rede USB são bloqueados.
 3. Abra o **OBS Studio** e ative o *obs-websocket*:
    *Settings → Server → enable* (porta padrão `4455`; a senha, se definida, é
    informada no app).

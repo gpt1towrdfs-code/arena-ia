@@ -3,12 +3,20 @@
 Aplicação: stream de vídeo (MJPEG) + dados de rastreamento (JSON) de um **servidor
 TCP** rodando no celular para um **cliente TCP** rodando no computador Windows.
 
-## Transporte
+## Transporte — SOMENTE USB
 
-- **Protocolo**: TCP
+- **Link**: exclusivamente **cabo USB** (USB tethering / RNDIS-NCM). **Wi-Fi e
+  Bluetooth não são usados** — latência mínima para a imagem (MJPEG) e para as
+  mensagens/dados.
+- **Protocolo**: TCP sobre a interface USB (sub-rede `192.168.42.0/24` por padrão)
 - **Porta**: `8765` (ajustável no app Windows; o celular escuta nessa porta)
-- O Android escuta e o Windows conecta. Um `hello` (JSON) é enviado logo após a
-  conexão para sincronizar a configuração de rastreamento/mapeamento de gestos.
+- O Android escuta **apenas no endereço da interface USB**; conexões que não
+  venham da rede USB são rejeitadas. O Windows localiza o celular varrendo a
+  sub-rede USB (gateway primeiro) e recusa IPs fora da sub-rede USB.
+- Requisitos: cabo USB conectado + **Compartilhamento de internet USB**
+  (USB tethering) ativado no celular.
+- Um `hello` (JSON) é enviado logo após a conexão para sincronizar a
+  configuração de rastreamento/mapeamento de gestos.
 
 ## Enquadramento (framing)
 

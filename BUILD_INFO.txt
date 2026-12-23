@@ -1,13 +1,29 @@
 Phone Webcam Tracker — Build Info
-Generated: 2026-12-22
+Generated: 2026-12-22 (rebuild: MODO SOMENTE USB)
+
+Transporte: SOMENTE USB (USB tethering / cabo). Wi-Fi e Bluetooth NÃO são usados.
+- Android: o StreamServer vincula-se apenas à interface USB (rndis/usb/ncm, ou
+  fallback 192.168.42.0/24); conexões fora da rede USB são rejeitadas. Sem USB
+  ativo, o stream nem inicia e a UI mostra "aguardando cabo USB".
+- Windows: o UsbLink localiza o celular apenas na sub-rede USB (gateway primeiro
+  e varredura paralela); IPs fora de 192.168.42.0/24 são bloqueados em UsbLink,
+  MainForm e CameraReceiver.
+- Motivo: latência mínima na transferência da imagem (MJPEG) e das mensagens.
 
 Artifacts (releases/):
   - PhoneWebcamTracker.exe    Windows EXE (self-contained single file, x86-64, PE32+)
+      SHA-256: 69cdf18070dcdd162e9e17d8bb58b2a470664dcea6d277f5c3659ebdb2745ccd
   - app-release.apk           Android APK (minSdk 21 / Android 5.0.2, armeabi-v7a only)
+      SHA-256: 04b407ba2b45913b4b34b67f438cdc3812dde755bed00cd4204437b8648a4d9d
   - assets/overlay.html       OBS browser-source overlay for the Windows app
 
 Target device:
   - Samsung Galaxy M2, Android 5.0.2, API 21, 32-bit ARMv7 (armeabi-v7a)
+
+Requisitos de uso (modo USB):
+  - Cabo USB conectado celular <-> computador.
+  - "Compartilhamento de internet USB" (USB tethering) ativado no celular.
+  - No Windows: aba Câmera -> Conectar (o app acha sozinho o celular no cabo).
 
 Dependencies (verified for Android 5.0 / API 21 / ARMv7):
   - MediaPipe Solutions (legacy) 0.10.20: hands, facemesh, solution-core

@@ -30,6 +30,14 @@ namespace ArenaIa.PhoneWebcamTracker
         public void Start(string ip, int port)
         {
             Stop();
+            // Modo SOMENTE USB: bloqueia qualquer destino que não seja a sub-rede
+            // USB do cabo (Wi-Fi/Bluetooth nunca são usados).
+            if (!UsbLink.IsUsbSubnetAddress(ip))
+            {
+                DebugLog("Conexão bloqueada (não é USB): " + ip);
+                ConnectionChanged?.Invoke(false);
+                return;
+            }
             _cts = new CancellationTokenSource();
             _thread = new Thread(() => Loop(ip, port, _cts.Token))
             {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Net;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -59,6 +60,11 @@ namespace ArenaIa.PhoneWebcamTracker
             _timer.Tick += TimerTick;
             _timer.Start();
 
+            // Modo SOMENTE USB: avisa logo de início se o cabo não está ativo.
+            SetStatus(UsbLink.LocalUsbAddress() == null
+                ? "Aguardando cabo USB (Compartilhamento USB)…"
+                : "Pronto — conecte via USB");
+
             FormClosing += (s, e) =>
             {
                 _timer.Stop();
@@ -108,7 +114,7 @@ namespace ArenaIa.PhoneWebcamTracker
             camTable.Controls.Add(statusRow, 0, 1);
 
             var netRow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
-            netRow.Controls.Add(new Label { Text = "IP do celular:", AutoSize = true, Margin = new Padding(4, 4, 2, 0) });
+            netRow.Controls.Add(new Label { Text = "IP USB:", AutoSize = true, Margin = new Padding(4, 4, 2, 0) });
             _ipText = new TextBox { Width = 160, Margin = new Padding(0, 4, 8, 0) };
             netRow.Controls.Add(_ipText);
             netRow.Controls.Add(new Label { Text = "Porta:", AutoSize = true, Margin = new Padding(4, 4, 2, 0) });
@@ -257,7 +263,8 @@ namespace ArenaIa.PhoneWebcamTracker
 
         private void LoadConfigIntoUi()
         {
-            _ipText.Text = _config.PhoneIp;
+            // Modo SOMENTE USB: um IP antigo de Wi-Fi (192.168.1.x etc.) é descartado.
+            _ipText.Text = UsbLink.IsUsbSubnetAddress(_config.PhoneIp) ? _config.PhoneIp : "";
             _portText.Text = _config.PhonePort.ToString();
             _obsHostText.Text = _config.ObsHost;
             _obsPortText.Text = _config.ObsPort.ToString();
@@ -335,7 +342,7 @@ namespace ArenaIa.PhoneWebcamTracker
         {
             _receiver.ConnectionChanged += connected =>
             {
-                SetStatus(connected ? "Conectado ao celular" : "Desconectado do celular");
+                SetStatus(connected ? "Conectado via USB" : "Desconectado (USB)");
             };
             _receiver.HelloReceived += hello =>
             {
@@ -423,23 +430,40 @@ namespace ArenaIa.PhoneWebcamTracker
 
         // ------------------------------------------------------------------ streaming
 
-        private void Connect()
+        private async void Connect()
         {
-            string ip = _ipText.Text.Trim();
-            if (ip.Length == 0)
+            // Modo SOMENTE USB (cabo + compartilhamento USB). Wi-Fi e Bluetooth
+            // não são utilizados — latência mínima para a imagem e os dados.
+            if (UsbLink.LocalUsbAddress() == null)
             {
-                SetStatus("Digite o IP do celular");
+                SetStatus("Conecte o cabo USB e ative o Compartilhamento USB (tethering) no celular");
                 return;
             }
-            if (int.TryParse(_portText.Text, out int port))
+
+            int port = int.TryParse(_portText.Text, out int p) && p > 0 ? p : 8765;
+            string typed = _ipText.Text.Trim();
+            if (typed.Length > 0 && !UsbLink.IsUsbSubnetAddress(typed))
             {
-                _receiver.Start(ip, port);
-                SetStatus("Conectando…");
+                SetStatus("Bloqueado: somente USB é permitido (rede 192.168.42.x do cabo)");
+                return;
             }
-            else
+
+            _btnConnect.Enabled = false;
+            SetStatus("Procurando o celular no cabo USB…");
+            IPAddress phone = await UsbLink.DiscoverPhoneAsync(typed, port);
+            _btnConnect.Enabled = true;
+            if (phone == null)
             {
-                SetStatus("Porta inválida");
+                SetStatus("Celular não encontrado via USB — confira o cabo e o Compartilhamento USB.");
+                return;
             }
+
+            _ipText.Text = phone.ToString();
+            _config.PhoneIp = phone.ToString();
+            _config.PhonePort = port;
+            _config.Save();
+            _receiver.Start(phone.ToString(), port);
+            SetStatus("Conectando via USB…");
         }
 
         private async Task StartVirtualCamera()
