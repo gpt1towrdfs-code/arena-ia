@@ -68,5 +68,5 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $setup $exe --clobber --repo $repo
           } else {
-            gh release create $tag $setup $exe --repo $repo --title "AudioBridge Windows 1.1" --notes "Setup.exe: instalador (inicia com o Windows, fica na bandeja). AudioBridge.exe: programa avulso, sem instalação. Novidade da 1.1: com mais de um celular conectado por USB, o menu Celular (USB) da bandeja lista cada aparelho (ex.: Samsung, Motorola) e voce escolhe qual recebe o audio."
+            gh release create $tag $setup $exe --repo $repo --title "AudioBridge Windows 1.1" --notes "Setup.exe: instalador (inicia com o Windows, fica na bandeja). Ao instalar por cima de uma versao antiga, o instalador fecha o AudioBridge antigo, apaga a instalacao anterior (pasta, atalhos, autostart e registro) e coloca a nova no lugar, sem duplicar. AudioBridge.exe: programa avulso, sem instalação. Novidade da 1.1: com mais de um celular conectado por USB, o menu Celular (USB) da bandeja lista cada aparelho (ex.: Samsung, Motorola) e voce escolhe qual recebe o audio."
           }

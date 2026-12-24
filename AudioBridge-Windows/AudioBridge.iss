@@ -1,6 +1,8 @@
 ; Instalador (Setup.exe) do AudioBridge para Windows — Inno Setup 6
-; Antes de instalar, remove QUALQUER instalação antiga do AudioBridge
-; (desinstalador, pasta, atalhos, registro e processos em execução).
+; Antes de instalar, remove a instalação antiga inteira (processo em execução,
+; desinstalador, pasta — inclusive se estava em outro caminho —, atalhos,
+; autostart e registro) e instala a versão nova limpa no lugar, sem duplicar.
+; Só os dados do usuário em %LOCALAPPDATA%\AudioBridge (log e config) ficam.
 
 #define AppName "AudioBridge"
 #define AppVersion "1.1"
@@ -55,15 +57,22 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden
 [Code]
 const
   OLD_UNINSTALL_KEY = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B7E2C1A4-5D3F-4E8A-9C21-AB1D0E0E0001}_is1';
+  OLD_UNINSTALL_KEY_32 = 'Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{B7E2C1A4-5D3F-4E8A-9C21-AB1D0E0E0001}_is1';
+  RUN_KEY = 'Software\Microsoft\Windows\CurrentVersion\Run';
 
-// Encerra qualquer AudioBridge.exe em execução
+// Encerra qualquer AudioBridge.exe em execução.
+// Repete algumas vezes: a versão antiga precisa ter saído de vez antes de
+// apagar os arquivos dela (arquivo em uso não deixa substituir o programa).
 procedure KillAudioBridge;
 var
-  rc: Integer;
+  rc, i: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM AudioBridge.exe', '',
-       SW_HIDE, ewWaitUntilTerminated, rc);
-  Sleep(800);
+  for i := 1 to 5 do
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM AudioBridge.exe', '',
+         SW_HIDE, ewWaitUntilTerminated, rc);
+    Sleep(400);
+  end;
 end;
 
 // Remove a pasta antiga à força, tentando de novo se o Windows estiver segurando algum arquivo
@@ -71,6 +80,7 @@ procedure ForceRemoveFolder(const Dir: String);
 var
   rc, i: Integer;
 begin
+  if (Dir = '') or (Length(Dir) <= 3) then Exit;  // nunca apagar a raiz de um disco por engano
   for i := 1 to 10 do
   begin
     if not DirExists(Dir) then Exit;
@@ -83,39 +93,83 @@ begin
   end;
 end;
 
-// Remove desinstalador antigo, pasta, atalhos e registro de instalações anteriores
-procedure RemoveOldInstallations;
+// Se houver uma instalação antiga registrada nesta chave: guarda a pasta dela
+// (InstallLocation, antes que o desinstalador apague a chave) e roda o
+// desinstalador antigo, quando ele ainda existir.
+procedure TryRunOldUninstaller(const RootKey: Integer; const SubKey: String;
+                               var InstallDir: String);
 var
-  uninst: String;
+  uninst, loc: String;
   rc: Integer;
 begin
-  KillAudioBridge;
-
-  // 1) Roda o desinstalador antigo, se ele ainda existir
-  if RegQueryStringValue(HKLM, OLD_UNINSTALL_KEY, 'UninstallString', uninst) then
+  if InstallDir = '' then
+  begin
+    if RegQueryStringValue(RootKey, SubKey, 'InstallLocation', loc) then
+      InstallDir := RemoveQuotes(loc);
+  end;
+  if RegQueryStringValue(RootKey, SubKey, 'UninstallString', uninst) then
   begin
     uninst := RemoveQuotes(uninst);
     if FileExists(uninst) then
       Exec(uninst, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '',
            SW_HIDE, ewWaitUntilTerminated, rc);
   end;
+end;
 
-  // 2) Apaga a pasta de instalação (mesmo que o desinstalador tenha sumido)
+// Apaga a instalação antiga inteira e deixa o caminho livre para a versão
+// nova entrar no lugar. Os atalhos/autostart novos são criados em seguida,
+// na própria instalação.
+procedure RemoveOldInstallations;
+var
+  oldDir: String;
+begin
+  oldDir := '';
+  KillAudioBridge;
+
+  // 1) Guarda a pasta registrada e roda o desinstalador da versão antiga,
+  //    em todas as vistas do registro (HKLM/HKCU, 64 e 32 bits)
+  TryRunOldUninstaller(HKLM, OLD_UNINSTALL_KEY, oldDir);
+  TryRunOldUninstaller(HKLM, OLD_UNINSTALL_KEY_32, oldDir);
+  TryRunOldUninstaller(HKCU, OLD_UNINSTALL_KEY, oldDir);
+  TryRunOldUninstaller(HKCU, OLD_UNINSTALL_KEY_32, oldDir);
+
+  // 2) Fecha de novo: pode haver um AudioBridge.exe rodando fora da pasta
+  //    instalada (ex.: o .exe avulso), que também precisa sair do caminho
+  KillAudioBridge;
+
+  // 3) Apaga a pasta da versão antiga: a que estava registrada (mesmo se o
+  //    usuário instalou em outro caminho) e as pastas conhecidas
+  if (oldDir <> '') and (Length(oldDir) > 3) and DirExists(oldDir) then
+    ForceRemoveFolder(oldDir);
   ForceRemoveFolder(ExpandConstant('{autopf}\AudioBridge'));
   ForceRemoveFolder(ExpandConstant('{pf}\AudioBridge'));
+  ForceRemoveFolder(ExpandConstant('{localappdata}\Programs\AudioBridge'));
 
-  // 3) Apaga o arquivo .exe caso ainda reste
+  // 4) Apaga o arquivo .exe caso ainda reste algum
   DeleteFile(ExpandConstant('{autopf}\AudioBridge\AudioBridge.exe'));
+  DeleteFile(ExpandConstant('{pf}\AudioBridge\AudioBridge.exe'));
+  DeleteFile(ExpandConstant('{localappdata}\Programs\AudioBridge\AudioBridge.exe'));
 
-  // 4) Atalhos antigos
+  // 5) Atalhos antigos (os novos são criados pela instalação logo depois)
   DeleteFile(ExpandConstant('{autodesktop}\AudioBridge.lnk'));
   DeleteFile(ExpandConstant('{commondesktop}\AudioBridge.lnk'));
   DeleteFile(ExpandConstant('{userdesktop}\AudioBridge.lnk'));
   DelTree(ExpandConstant('{commonprograms}\AudioBridge'), True, True, True);
   DelTree(ExpandConstant('{userprograms}\AudioBridge'), True, True, True);
+  DelTree(ExpandConstant('{autoprograms}\AudioBridge'), True, True, True);
 
-  // 5) Registro de desinstalação antigo
+  // 6) Autostart antigo — o novo é recriado em [Registry] já com o caminho novo
+  RegDeleteValue(HKCU, RUN_KEY, 'AudioBridge');
+  RegDeleteValue(HKLM, RUN_KEY, 'AudioBridge');
+
+  // 7) Registro de desinstalação antigo, em todas as vistas
   RegDeleteKeyIncludingSubkeys(HKLM, OLD_UNINSTALL_KEY);
+  RegDeleteKeyIncludingSubkeys(HKLM, OLD_UNINSTALL_KEY_32);
+  RegDeleteKeyIncludingSubkeys(HKCU, OLD_UNINSTALL_KEY);
+  RegDeleteKeyIncludingSubkeys(HKCU, OLD_UNINSTALL_KEY_32);
+
+  // Não apagar {localappdata}\AudioBridge: lá ficam o log e a config
+  // (o celular escolhido). Isso é dado do usuário, não o programa antigo.
 end;
 
 function InitializeSetup(): Boolean;
