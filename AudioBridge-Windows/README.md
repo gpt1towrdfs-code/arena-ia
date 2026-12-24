@@ -37,4 +37,4 @@ Pode plugar dois celulares ao mesmo tempo (ex.: um **Samsung** e um **Motorola**
     python test_devices.py
 
 ## Gerar o instalador
-O workflow `.github/workflows/audiobridge-windows.yml` gera o `AudioBridge-Setup-1.0.exe` e o `AudioBridge.exe` avulso, publicados no release.
+O workflow `.github/workflows/audiobridge-windows.yml` gera o `AudioBridge-Setup-1.1.exe` e o `AudioBridge.exe` avulso, publicados na release **1.1** (`audiobridge-windows-v1.1`).

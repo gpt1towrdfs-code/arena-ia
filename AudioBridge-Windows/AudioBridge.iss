@@ -3,7 +3,7 @@
 ; (desinstalador, pasta, atalhos, registro e processos em execução).
 
 #define AppName "AudioBridge"
-#define AppVersion "1.0"
+#define AppVersion "1.1"
 #define AppExe "AudioBridge.exe"
 
 [Setup]

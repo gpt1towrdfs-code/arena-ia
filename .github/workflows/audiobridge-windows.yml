@@ -60,7 +60,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = "audiobridge-windows-v1.0"
+          $tag = "audiobridge-windows-v1.1"
           $repo = "${{ github.repository }}"
           $setup = (Get-ChildItem installer -Filter *.exe | Select-Object -First 1).FullName
           $exe = (Resolve-Path dist\AudioBridge.exe).Path
@@ -68,5 +68,5 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $setup $exe --clobber --repo $repo
           } else {
-            gh release create $tag $setup $exe --repo $repo --title "AudioBridge Windows 1.0" --notes "Setup.exe: instalador (inicia com o Windows, fica na bandeja). AudioBridge.exe: programa avulso, sem instalação."
+            gh release create $tag $setup $exe --repo $repo --title "AudioBridge Windows 1.1" --notes "Setup.exe: instalador (inicia com o Windows, fica na bandeja). AudioBridge.exe: programa avulso, sem instalação. Novidade da 1.1: com mais de um celular conectado por USB, o menu Celular (USB) da bandeja lista cada aparelho (ex.: Samsung, Motorola) e voce escolhe qual recebe o audio."
           }
