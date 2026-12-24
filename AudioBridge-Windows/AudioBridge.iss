@@ -2,6 +2,9 @@
 ; Antes de instalar, remove a instalação antiga inteira (processo em execução,
 ; desinstalador, pasta — inclusive se estava em outro caminho —, atalhos,
 ; autostart e registro) e instala a versão nova limpa no lugar, sem duplicar.
+; A limpeza roda no início e de novo logo antes de copiar os arquivos; se o
+; .exe antigo continuar em uso, o instalador avisa e cancela em vez de falhar
+; no meio da cópia ("DeleteFile falhou; código 5. Acesso negado").
 ; Só os dados do usuário em %LOCALAPPDATA%\AudioBridge (log e config) ficam.
 
 #define AppName "AudioBridge"
@@ -67,11 +70,11 @@ procedure KillAudioBridge;
 var
   rc, i: Integer;
 begin
-  for i := 1 to 5 do
+  for i := 1 to 4 do
   begin
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM AudioBridge.exe', '',
          SW_HIDE, ewWaitUntilTerminated, rc);
-    Sleep(400);
+    Sleep(300);
   end;
 end;
 
@@ -90,6 +93,23 @@ begin
     DelTree(Dir, True, True, True);
     if not DirExists(Dir) then Exit;
     Sleep(1000);
+  end;
+end;
+
+// Apaga um AudioBridge.exe antigo insistindo: enquanto o arquivo existir,
+// fecha o programa de novo e tenta apagar. É este arquivo em uso que fazia
+// a cópia falhar no meio da instalação com "código 5. Acesso negado".
+procedure DeleteOldExe(const Path: String);
+var
+  i: Integer;
+begin
+  for i := 1 to 8 do
+  begin
+    if not FileExists(Path) then Exit;
+    KillAudioBridge;
+    DeleteFile(Path);
+    if not FileExists(Path) then Exit;
+    Sleep(500);
   end;
 end;
 
@@ -145,10 +165,13 @@ begin
   ForceRemoveFolder(ExpandConstant('{pf}\AudioBridge'));
   ForceRemoveFolder(ExpandConstant('{localappdata}\Programs\AudioBridge'));
 
-  // 4) Apaga o arquivo .exe caso ainda reste algum
-  DeleteFile(ExpandConstant('{autopf}\AudioBridge\AudioBridge.exe'));
-  DeleteFile(ExpandConstant('{pf}\AudioBridge\AudioBridge.exe'));
-  DeleteFile(ExpandConstant('{localappdata}\Programs\AudioBridge\AudioBridge.exe'));
+  // 4) Apaga o .exe antigo caso ainda reste algum (fechando o programa de
+  //    novo a cada tentativa, até o arquivo sair de vez)
+  if oldDir <> '' then
+    DeleteOldExe(oldDir + '\AudioBridge.exe');
+  DeleteOldExe(ExpandConstant('{autopf}\AudioBridge\AudioBridge.exe'));
+  DeleteOldExe(ExpandConstant('{pf}\AudioBridge\AudioBridge.exe'));
+  DeleteOldExe(ExpandConstant('{localappdata}\Programs\AudioBridge\AudioBridge.exe'));
 
   // 5) Atalhos antigos (os novos são criados pela instalação logo depois)
   DeleteFile(ExpandConstant('{autodesktop}\AudioBridge.lnk'));
@@ -176,4 +199,25 @@ function InitializeSetup(): Boolean;
 begin
   RemoveOldInstallations;
   Result := True;
+  // Se o .exe antigo continua preso (em uso), melhor cancelar aqui com um
+  // aviso claro do que falhar no meio da cópia dos arquivos.
+  if FileExists(ExpandConstant('{autopf}\AudioBridge\AudioBridge.exe')) or
+     FileExists(ExpandConstant('{pf}\AudioBridge\AudioBridge.exe')) or
+     FileExists(ExpandConstant('{localappdata}\Programs\AudioBridge\AudioBridge.exe')) then
+  begin
+    MsgBox('Não foi possível fechar o AudioBridge antigo, e o arquivo AudioBridge.exe continua em uso.'
+           + ' Cancele a instalação, clique com o botão direito no ícone do AudioBridge na bandeja'
+           + ' (perto do relógio) e escolha Sair — ou encerre o AudioBridge.exe no Gerenciador de Tarefas'
+           + ' — e depois rode o instalador de novo.', mbError, MB_OK);
+    Result := False;
+  end;
+end;
+
+// Logo antes de copiar os arquivos, limpa de novo: se o programa antigo
+// voltou a rodar enquanto o assistente do instalador estava aberto, ele é
+// fechado e a pasta antiga apagada outra vez, na hora da cópia.
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    RemoveOldInstallations;
 end;
