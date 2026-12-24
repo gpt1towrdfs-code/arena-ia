@@ -8,7 +8,7 @@ Não tem janela nem botão de fechar: tudo é controlado pelo menu da bandeja.
 - Ícone da bandeja: cinza = desconectado, âmbar = aguardando, verde = enviando áudio, vermelho = erro.
 - Menu da bandeja: status, **Celular (USB)**, Conectar, Desconectar, Iniciar com o Windows, Sair.
 - **Sair** é a única forma de fechar o programa (a instalação e a desinstalação também o encerram).
-- **Atualizar por cima não duplica:** ao instalar uma versão nova, o instalador fecha o AudioBridge antigo, roda o desinstalador dele, apaga a pasta (mesmo se estava instalada em outro caminho), os atalhos, o autostart e o registro da versão anterior, e instala a nova limpa no lugar. Só ficam os seus dados em `%LOCALAPPDATA%\AudioBridge` (log e o celular escolhido).
+- **Atualizar por cima não duplica:** ao instalar uma versão nova, o instalador fecha o AudioBridge antigo e o servidor adb dele, roda o desinstalador dele, apaga a pasta (mesmo se estava instalada em outro caminho), os atalhos, o autostart e o registro da versão anterior, e instala a nova limpa no lugar. Só ficam os seus dados em `%LOCALAPPDATA%\AudioBridge` (log e o celular escolhido).
 - Se der erro (ex.: áudio ainda não disponível ao ligar), tenta de novo sozinho a cada 5 segundos.
 
 ## Mais de um celular conectado

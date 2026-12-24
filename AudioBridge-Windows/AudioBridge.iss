@@ -1,7 +1,8 @@
 ; Instalador (Setup.exe) do AudioBridge para Windows — Inno Setup 6
 ; Antes de instalar, remove a instalação antiga inteira (processo em execução,
 ; desinstalador, pasta — inclusive se estava em outro caminho —, atalhos,
-; autostart e registro) e instala a versão nova limpa no lugar, sem duplicar.
+; autostart e registro), fecha o servidor adb antigo (senão o adb.exe fica
+; em uso e a cópia falha igual, com "código 5") e instala a nova limpa no lugar.
 ; A limpeza roda no início e de novo logo antes de copiar os arquivos; se o
 ; .exe antigo continuar em uso, o instalador avisa e cancela em vez de falhar
 ; no meio da cópia ("DeleteFile falhou; código 5. Acesso negado").
@@ -78,6 +79,30 @@ begin
   end;
 end;
 
+// Fecha o servidor adb usando o adb de um caminho da instalação antiga, se houver
+procedure TryKillAdbAt(const AdbPath: String);
+var
+  rc: Integer;
+begin
+  if FileExists(AdbPath) then
+    Exec(AdbPath, 'kill-server', '', SW_HIDE, ewWaitUntilTerminated, rc);
+end;
+
+// Fecha o servidor do ADB: ele continua rodando em segundo plano mesmo com o
+// AudioBridge fechado, segurando o adb.exe (e as DLLs ao lado). Sem fechar,
+// apagar/substituir a pasta adb\ falha com "código 5. Acesso negado".
+procedure KillAdbServer;
+var
+  rc: Integer;
+begin
+  TryKillAdbAt(ExpandConstant('{autopf}\AudioBridge\adb\adb.exe'));
+  TryKillAdbAt(ExpandConstant('{pf}\AudioBridge\adb\adb.exe'));
+  TryKillAdbAt(ExpandConstant('{localappdata}\Programs\AudioBridge\adb\adb.exe'));
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM adb.exe', '',
+       SW_HIDE, ewWaitUntilTerminated, rc);
+  Sleep(300);
+end;
+
 // Remove a pasta antiga à força, tentando de novo se o Windows estiver segurando algum arquivo
 procedure ForceRemoveFolder(const Dir: String);
 var
@@ -145,6 +170,7 @@ var
 begin
   oldDir := '';
   KillAudioBridge;
+  KillAdbServer;   // o servidor adb antigo também precisa sair (segura o adb.exe)
 
   // 1) Guarda a pasta registrada e roda o desinstalador da versão antiga,
   //    em todas as vistas do registro (HKLM/HKCU, 64 e 32 bits)
@@ -154,8 +180,10 @@ begin
   TryRunOldUninstaller(HKCU, OLD_UNINSTALL_KEY_32, oldDir);
 
   // 2) Fecha de novo: pode haver um AudioBridge.exe rodando fora da pasta
-  //    instalada (ex.: o .exe avulso), que também precisa sair do caminho
+  //    instalada (ex.: o .exe avulso), que também precisa sair do caminho;
+  //    e o servidor adb de novo, para a pasta adb\ poder ser apagada
   KillAudioBridge;
+  KillAdbServer;
 
   // 3) Apaga a pasta da versão antiga: a que estava registrada (mesmo se o
   //    usuário instalou em outro caminho) e as pastas conhecidas
@@ -203,11 +231,14 @@ begin
   // aviso claro do que falhar no meio da cópia dos arquivos.
   if FileExists(ExpandConstant('{autopf}\AudioBridge\AudioBridge.exe')) or
      FileExists(ExpandConstant('{pf}\AudioBridge\AudioBridge.exe')) or
-     FileExists(ExpandConstant('{localappdata}\Programs\AudioBridge\AudioBridge.exe')) then
+     FileExists(ExpandConstant('{localappdata}\Programs\AudioBridge\AudioBridge.exe')) or
+     FileExists(ExpandConstant('{autopf}\AudioBridge\adb\adb.exe')) or
+     FileExists(ExpandConstant('{pf}\AudioBridge\adb\adb.exe')) then
   begin
-    MsgBox('Não foi possível fechar o AudioBridge antigo, e o arquivo AudioBridge.exe continua em uso.'
+    MsgBox('Não foi possível fechar o AudioBridge antigo, e os arquivos continuam em uso'
+           + ' (o programa ou o servidor adb continua rodando).'
            + ' Cancele a instalação, clique com o botão direito no ícone do AudioBridge na bandeja'
-           + ' (perto do relógio) e escolha Sair — ou encerre o AudioBridge.exe no Gerenciador de Tarefas'
+           + ' (perto do relógio) e escolha Sair — ou encerre AudioBridge.exe e adb.exe no Gerenciador de Tarefas'
            + ' — e depois rode o instalador de novo.', mbError, MB_OK);
     Result := False;
   end;
