@@ -134,8 +134,8 @@ class TrayApp:
             else:
                 items.append(pystray.MenuItem(
                     label,
-                    lambda icon, item, serial=d.serial: self._select_device(serial),
-                    checked=lambda item, serial=d.serial: self.ctrl.selected_serial == serial,
+                    self._device_action(d.serial),
+                    checked=self._device_checked(d.serial),
                     radio=True,
                 ))
         ready = sum(1 for d in devices if d.ready)
@@ -144,6 +144,20 @@ class TrayApp:
             items.append(pystray.MenuItem(
                 f"{ready} celulares — o áudio vai para o marcado", None, enabled=False))
         return items
+
+    # O serial vai pela closure, não por argumento padrão: o pystray só
+    # aceita ação de menu com 0, 1 ou 2 parâmetros e um
+    # `lambda icon, item, serial=...` (3, mesmo com default) levanta
+    # ValueError — era isso que derrubava a montagem do menu.
+    def _device_action(self, serial):
+        def action(icon, item):
+            self._select_device(serial)
+        return action
+
+    def _device_checked(self, serial):
+        def checked(item):
+            return self.ctrl.selected_serial == serial
+        return checked
 
     def _build_menu(self):
         return pystray.Menu(
