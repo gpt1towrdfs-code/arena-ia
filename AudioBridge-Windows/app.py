@@ -149,7 +149,11 @@ class TrayApp:
         return pystray.Menu(
             pystray.MenuItem(lambda item: self.ctrl.message, None, enabled=False),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Celular (USB)", pystray.Menu(*self._device_items())),
+            # Submenu DINÂMICO: Menu(callable) é reavaliado a cada
+            # update_menu(), então a lista mostra os aparelhos atuais mesmo
+            # que o segundo celular tenha sido plugado depois que o ícone
+            # subiu (com Menu(*items) a lista ficava congelada na abertura).
+            pystray.MenuItem("Celular (USB)", pystray.Menu(self._device_items)),
             pystray.MenuItem("Conectar", lambda icon, item: self.ctrl.connect(),
                              enabled=lambda item: not self.ctrl.is_connected()),
             pystray.MenuItem("Desconectar", lambda icon, item: self.ctrl.disconnect(),
@@ -167,12 +171,11 @@ class TrayApp:
 
     def _on_devices_change(self, devices, selected_serial):
         # Aparelho plugado/desplugado ou troca de seleção: lembra a escolha e
-        # reconstrói o submenu com a lista atual de celulares.
+        # atualiza o menu (o submenu é dinâmico e relê a lista atual).
         save_selected_serial(selected_serial)
         icon = getattr(self, "icon", None)
         if icon is not None:
             try:
-                icon.menu = self._build_menu()
                 icon.update_menu()
             except Exception:
                 logging.exception("Erro ao atualizar o menu de dispositivos")

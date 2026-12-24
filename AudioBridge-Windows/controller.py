@@ -91,6 +91,8 @@ class Controller:
             selected = self._selected_serial
 
         if selection_changed or self._device_signature(devices, selected) != old_signature:
+            logging.info("Aparelhos USB: %s | selecionado: %s",
+                         [(d.label, d.state, d.serial) for d in devices], selected)
             self._notify_devices_changed(devices, selected)
         return list(devices)
 

@@ -118,8 +118,28 @@ class AdbDevice:
         return s if len(s) <= 10 else f"...{s[-4:]}"
 
 
+def _infer_brand(model: str) -> str:
+    """Marca pelo prefixo do modelo (para aparelhos ainda não autorizados,
+    onde o `shell getprop` não responde mas o `adb devices -l` já entrega
+    o modelo). Ex.: SM-* é Samsung, XT* é Motorola, Pixel é Google."""
+    m = (model or "").upper()
+    if m.startswith("SM-") or m.startswith("SM_"):
+        return "samsung"
+    if m.startswith("XT") and len(m) > 2 and m[2].isdigit():
+        return "motorola"
+    if m.startswith("PIXEL"):
+        return "google"
+    return ""
+
+
 def parse_adb_devices(output: str):
-    """Parseia a saída de `adb devices` (serial, estado) ignorando o cabeçalho."""
+    """Parseia `adb devices -l`: serial, estado e os campos extras da linha
+    (product/model/device), ignorando o cabeçalho.
+
+    O `-l` importa para aparelho ainda não autorizado/offline: o `shell`
+    dele não responde `getprop`, mas a linha já traz o modelo — sem isso o
+    segundo celular aparecia na lista só com o serial, irreconhecível.
+    """
     devices = []
     for line in (output or "").splitlines():
         line = line.strip()
@@ -129,7 +149,21 @@ def parse_adb_devices(output: str):
         if len(parts) < 2:
             continue
         serial, state = parts[0], parts[1]
-        devices.append(AdbDevice(serial=serial, state=state))
+        extras = {}
+        for token in parts[2:]:
+            if ":" in token:
+                key, value = token.split(":", 1)
+                extras[key] = value
+        model = extras.get("model", "").replace("_", " ")
+        if model.upper().startswith("SM "):   # SM_G991B no -l é o SM-G991B
+            model = "SM-" + model[3:]
+        devices.append(AdbDevice(
+            serial=serial,
+            state=state,
+            brand=_infer_brand(model),
+            model=model,
+            device=extras.get("device", "") or extras.get("product", ""),
+        ))
     return devices
 
 
@@ -160,21 +194,31 @@ def device_from_props(serial: str, state: str, props: dict) -> AdbDevice:
 
 
 def list_devices(adb: str):
-    """Todos os aparelhos do `adb devices`, com marca/modelo de cada um preenchidos.
+    """Todos os aparelhos do `adb devices -l`, com marca/modelo de cada um.
 
-    O nome (ex.: Samsung/Motorola) só é buscado nos aparelhos autorizados:
-    nos demais o `shell` nem responde (precisa autorizar a Depuração USB).
+    Nos autorizados o nome bonito (ex.: "Motorola moto g84 5G") vem do
+    `shell getprop`; nos demais (não autorizado/offline) o `shell` nem
+    responde, então fica o modelo que o próprio `devices -l` já entrega.
     """
     if not adb:
         return []
-    r = _run_adb([adb, "devices"], timeout=10)
+    r = _run_adb([adb, "devices", "-l"], timeout=10)
     devices = parse_adb_devices(r.stdout if r.returncode == 0 else "")
     result = []
     for dev in devices:
         if dev.ready:
             g = _run_adb([adb, "-s", dev.serial, "shell", "getprop"], timeout=10)
             props = parse_getprops(g.stdout if g.returncode == 0 else "")
-            result.append(device_from_props(dev.serial, dev.state, props))
+            by_props = device_from_props(dev.serial, dev.state, props)
+            # getprop vazio (shell falhou) não apaga o que o -l já entregou
+            result.append(AdbDevice(
+                serial=dev.serial,
+                state=dev.state,
+                brand=by_props.brand or dev.brand,
+                manufacturer=by_props.manufacturer or dev.manufacturer,
+                model=by_props.model or dev.model,
+                device=by_props.device or dev.device,
+            ))
         else:
             result.append(dev)
     return result

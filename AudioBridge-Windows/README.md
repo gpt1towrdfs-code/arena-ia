@@ -18,8 +18,10 @@ Pode plugar dois celulares ao mesmo tempo (ex.: um **Samsung** e um **Motorola**
   trocar o destino na hora, mesmo no meio da transmissão.
 - A escolha é lembrada: ao reabrir o programa, o último celular escolhido é usado de novo.
 - Se o celular escolhido for desconectado, o áudio passa sozinho para o próximo aparelho conectado.
-- Aparelho ainda não autorizado aparece na lista como "não autorizado" (autorize a
-  **Depuração USB** na tela do celular) e não pode ser escolhido até ser autorizado.
+- Aparelho ainda não autorizado aparece na lista pelo modelo, como "não autorizado"
+  (desbloqueie a tela e aceite a pergunta de **Depuração USB** no celular) e não pode
+  ser escolhido até ser autorizado. A lista é relida a cada 3 segundos: plugar o
+  segundo celular depois que o programa já abriu também funciona.
 - Por baixo dos panos o comando vira `adb -s <serial-do-aparelho> forward tcp:47123 tcp:47123`
   (sem o `-s`, com dois aparelhos o adb falha com "more than one device").
 

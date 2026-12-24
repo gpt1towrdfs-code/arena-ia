@@ -51,6 +51,18 @@ def test_parse():
     assert [d.serial for d in devs] == ["R5CT111AAAA", "ZT53222BBBB", "PIXEL99"], devs
     assert not devs[2].ready and devs[0].ready
 
+    # `adb devices -l`: mesmo não autorizado, o modelo vem na linha
+    out_l = ("List of devices attached\n"
+             "R5CT111AAAA device product:o1s model:SM_G991B device:o1s transport_id:1\n"
+             "ZT53222BBBB unauthorized product:rhode model:XT2311_5 device:rhode transport_id:2\n"
+             "PIXEL99 offline product:husky model:Pixel_8_Pro device:husky transport_id:3\n")
+    devs_l = engine.parse_adb_devices(out_l)
+    assert devs_l[0].label == "Samsung SM-G991B", devs_l[0]
+    assert devs_l[1].label == "Motorola XT2311 5", devs_l[1]
+    assert not devs_l[1].ready and devs_l[1].state == "unauthorized"
+    assert devs_l[2].label == "Google Pixel 8 Pro", devs_l[2]
+    print("parse de `adb devices -l` (não autorizado reconhecível) OK")
+
     props = engine.parse_getprops("[ro.product.brand]: [samsung]\n"
                                   "[ro.product.model]: [SM-G991B]\n"
                                   "[ro.product.device]: [o1s]\n"
@@ -69,9 +81,10 @@ def test_list_devices_busca_nome_por_serial():
 
     def fake_run(args, timeout=15):
         calls.append(list(args))
-        if args[1:] == ["devices"]:
+        if args[1] == "devices":
             out = ("List of devices attached\n"
-                   f"{SAMSUNG.serial}\tdevice\n{MOTOROLA.serial}\tdevice\n")
+                   f"{SAMSUNG.serial}\tdevice product:o1s model:SM_G991B device:o1s transport_id:1\n"
+                   f"{MOTOROLA.serial}\tdevice product:rhode model:XT2311_5 device:rhode transport_id:2\n")
         elif "shell" in args:
             out = props_by_serial[args[args.index("-s") + 1]]
         else:
@@ -85,6 +98,7 @@ def test_list_devices_busca_nome_por_serial():
     finally:
         engine._run_adb = original
     assert [d.label for d in devs] == ["Samsung SM-G991B", "Motorola moto g84 5G"], devs
+    assert ["adb", "devices", "-l"] in calls, calls
     assert ["adb", "-s", SAMSUNG.serial, "shell", "getprop"] in calls, calls
     print("list_devices com nome por aparelho OK")
 
