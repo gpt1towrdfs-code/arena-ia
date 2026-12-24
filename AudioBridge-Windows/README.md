@@ -6,9 +6,21 @@ Não tem janela nem botão de fechar: tudo é controlado pelo menu da bandeja.
 ## Comportamento
 - Inicia sozinho quando o Windows liga e fica esperando o celular.
 - Ícone da bandeja: cinza = desconectado, âmbar = aguardando, verde = enviando áudio, vermelho = erro.
-- Menu da bandeja: status, Conectar, Desconectar, Iniciar com o Windows, Sair.
+- Menu da bandeja: status, **Celular (USB)**, Conectar, Desconectar, Iniciar com o Windows, Sair.
 - **Sair** é a única forma de fechar o programa (a instalação e a desinstalação também o encerram).
 - Se der erro (ex.: áudio ainda não disponível ao ligar), tenta de novo sozinho a cada 5 segundos.
+
+## Mais de um celular conectado
+Pode plugar dois celulares ao mesmo tempo (ex.: um **Samsung** e um **Motorola**):
+- O submenu **Celular (USB)** da bandeja lista cada aparelho pelo nome (marca/modelo)
+  e marca, com ●, aquele que está recebendo o áudio. É só clicar em outro nome para
+  trocar o destino na hora, mesmo no meio da transmissão.
+- A escolha é lembrada: ao reabrir o programa, o último celular escolhido é usado de novo.
+- Se o celular escolhido for desconectado, o áudio passa sozinho para o próximo aparelho conectado.
+- Aparelho ainda não autorizado aparece na lista como "não autorizado" (autorize a
+  **Depuração USB** na tela do celular) e não pode ser escolhido até ser autorizado.
+- Por baixo dos panos o comando vira `adb -s <serial-do-aparelho> forward tcp:47123 tcp:47123`
+  (sem o `-s`, com dois aparelhos o adb falha com "more than one device").
 
 ## Como funciona
 1. Conecte o celular por USB com **Depuração USB** ativada e abra o AudioBridge 1.1 no celular.
@@ -22,6 +34,7 @@ Não tem janela nem botão de fechar: tudo é controlado pelo menu da bandeja.
     pip install numpy
     python test_protocol.py
     python test_controller.py
+    python test_devices.py
 
 ## Gerar o instalador
 O workflow `.github/workflows/audiobridge-windows.yml` gera o `AudioBridge-Setup-1.0.exe` e o `AudioBridge.exe` avulso, publicados no release.

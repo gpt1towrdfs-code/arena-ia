@@ -4,8 +4,14 @@ Roda em segundo plano, somente na bandeja do Windows (ao lado do relógio).
 Não tem janela nem botão de fechar: o menu da bandeja controla tudo, e
 "Sair" é a única forma de fechar. Liga sozinho com o Windows e fica
 esperando o celular conectar.
+
+Com mais de um celular conectado por USB, o menu da bandeja ganha o
+submenu "Celular (USB)" com um item por aparelho (ex.: Samsung, Motorola),
+marcado o que está recebendo o áudio — é só clicar para trocar o destino.
+A escolha é lembrada entre reinícios do programa.
 """
 import ctypes
+import json
 import logging
 import os
 import sys
@@ -36,11 +42,36 @@ def app_dir() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 
-def log_path() -> str:
+def data_dir() -> str:
     base = os.environ.get("LOCALAPPDATA") or app_dir()
     folder = os.path.join(base, "AudioBridge")
     os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, "log.txt")
+    return folder
+
+
+def log_path() -> str:
+    return os.path.join(data_dir(), "log.txt")
+
+
+def config_path() -> str:
+    return os.path.join(data_dir(), "config.json")
+
+
+def load_selected_serial():
+    """Celular escolhido na última vez (para lembrar entre reinícios), ou None."""
+    try:
+        with open(config_path(), encoding="utf-8") as f:
+            return json.load(f).get("device_serial") or None
+    except Exception:
+        return None
+
+
+def save_selected_serial(serial):
+    try:
+        with open(config_path(), "w", encoding="utf-8") as f:
+            json.dump({"device_serial": serial}, f)
+    except Exception:
+        logging.exception("Não foi possível salvar o celular escolhido")
 
 
 def make_icon(color):
@@ -67,7 +98,11 @@ def single_instance() -> bool:
 
 class TrayApp:
     def __init__(self):
-        self.ctrl = Controller(make_loopback_source, engine.find_adb(app_dir()), self._on_change)
+        self.ctrl = Controller(
+            make_loopback_source, engine.find_adb(app_dir()), self._on_change,
+            initial_device_serial=load_selected_serial(),
+            on_device_change=self._on_devices_change,
+        )
         self.icon = pystray.Icon(
             APP_TITLE,
             make_icon(COLORS[STATE_STOPPED]),
@@ -75,10 +110,46 @@ class TrayApp:
             menu=self._build_menu(),
         )
 
+    # -- menu da bandeja ---------------------------------------------------------
+    def _device_items(self):
+        """Um item por celular conectado, marcado o que recebe o áudio."""
+        devices = list(self.ctrl.devices)
+        if not devices:
+            return [pystray.MenuItem("Nenhum celular detectado", None, enabled=False)]
+
+        # Dois aparelhos iguais (ex.: dois Samsung) ganham o final do serial
+        labels = {}
+        for d in devices:
+            labels.setdefault(d.label, []).append(d)
+
+        items = []
+        for d in devices:
+            label = d.label
+            if len(labels.get(label, [])) > 1:
+                label = f"{label} ({d.short_serial})"
+            if not d.ready:
+                hint = {"unauthorized": "não autorizado — autorize a Depuração USB",
+                        "offline": "offline"}.get(d.state, d.state)
+                items.append(pystray.MenuItem(f"{label} ({hint})", None, enabled=False))
+            else:
+                items.append(pystray.MenuItem(
+                    label,
+                    lambda icon, item, serial=d.serial: self._select_device(serial),
+                    checked=lambda item, serial=d.serial: self.ctrl.selected_serial == serial,
+                    radio=True,
+                ))
+        ready = sum(1 for d in devices if d.ready)
+        if ready > 1:
+            items.append(pystray.Menu.SEPARATOR)
+            items.append(pystray.MenuItem(
+                f"{ready} celulares — o áudio vai para o marcado", None, enabled=False))
+        return items
+
     def _build_menu(self):
         return pystray.Menu(
             pystray.MenuItem(lambda item: self.ctrl.message, None, enabled=False),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Celular (USB)", pystray.Menu(*self._device_items())),
             pystray.MenuItem("Conectar", lambda icon, item: self.ctrl.connect(),
                              enabled=lambda item: not self.ctrl.is_connected()),
             pystray.MenuItem("Desconectar", lambda icon, item: self.ctrl.disconnect(),
@@ -89,6 +160,22 @@ class TrayApp:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Sair", self._quit),
         )
+
+    def _select_device(self, serial):
+        self.ctrl.select_device(serial)
+        self.icon.update_menu()
+
+    def _on_devices_change(self, devices, selected_serial):
+        # Aparelho plugado/desplugado ou troca de seleção: lembra a escolha e
+        # reconstrói o submenu com a lista atual de celulares.
+        save_selected_serial(selected_serial)
+        icon = getattr(self, "icon", None)
+        if icon is not None:
+            try:
+                icon.menu = self._build_menu()
+                icon.update_menu()
+            except Exception:
+                logging.exception("Erro ao atualizar o menu de dispositivos")
 
     def _on_change(self, state, message):
         self.icon.icon = make_icon(COLORS.get(state, COLORS[STATE_STOPPED]))
