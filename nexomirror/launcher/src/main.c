@@ -28,7 +28,7 @@
 enum {
     ID_MODE = 201, ID_MAXSIZE, ID_BITRATE, ID_FPS, ID_SOUND, ID_SCREEN,
     ID_BRIGHT, ID_FILL, ID_APP, ID_START, ID_STOP, ID_RESTORE, ID_INFO, ID_LOG,
-    ID_DEVICE, ID_REFRESH,
+    ID_DEVICE, ID_REFRESH, ID_OTG,
     ID_LBL_BASE
 };
 
@@ -44,6 +44,7 @@ typedef struct {
     int screen;    /* 0 = normal, 1 = reduzir brilho, 2 = apagar tela */
     int bright;    /* 0-255, usado com screen == 1 */
     int fill;      /* 1 = ajustar resolucao do celular a proporcao do PC */
+    int otg;       /* 1 = teclado e mouse do PC como dispositivos HID (OTG) */
     wchar_t app[128];
     wchar_t serial[64];
 } Config;
@@ -380,6 +381,7 @@ static DWORD WINAPI session_thread(LPVOID param) {
         g_core, c.mode == 0 ? L"quality" : L"game", c.maxsize, c.bitrate, c.fps);
     if (!c.sound) wcscat(args, L" --no-audio");
     if (do_off) wcscat(args, L" --turn-screen-off");
+    if (c.otg) wcscat(args, L" --keyboard=uhid --mouse=uhid");
     if (c.app[0]) {
         wchar_t extra[200];
         _snwprintf(extra, 200, L" --start-app=%ls", c.app);
@@ -479,6 +481,7 @@ static BOOL read_config(Config *c, wchar_t *err, size_t errn) {
     c->sound = IsDlgButtonChecked(g_hwnd, ID_SOUND) == BST_CHECKED;
     c->screen = (int)SendDlgItemMessageW(g_hwnd, ID_SCREEN, CB_GETCURSEL, 0, 0);
     c->fill = IsDlgButtonChecked(g_hwnd, ID_FILL) == BST_CHECKED;
+    c->otg = IsDlgButtonChecked(g_hwnd, ID_OTG) == BST_CHECKED;
     GetDlgItemTextW(g_hwnd, ID_APP, c->app, 128);
 
     int di = (int)SendMessageW(g_dev, CB_GETCURSEL, 0, 0);
@@ -551,9 +554,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         mk(L"EDIT", L"60", WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL, 230, y, 120, 22, ID_FPS);
 
         y += 35;
-        HWND snd = mk(L"BUTTON", L"Transmitir som para o PC", BS_AUTOCHECKBOX, 20, y, 300, 22, ID_SOUND);
+        HWND snd = mk(L"BUTTON", L"Transmitir o som do celular para o PC", BS_AUTOCHECKBOX, 20, y, 400, 22, ID_SOUND);
         CheckDlgButton(hwnd, ID_SOUND, BST_CHECKED);
         (void)snd;
+
+        y += 35;
+        mk(L"BUTTON", L"Usar teclado e mouse do PC no celular (modo OTG)", BS_AUTOCHECKBOX, 20, y, 490, 22, ID_OTG);
 
         y += 35; label(L"Tela do celular:", 20, y, 200);
         HWND scr = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 230, y, 280, 200, ID_SCREEN);

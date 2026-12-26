@@ -22,8 +22,12 @@
 - Modos Qualidade/Jogo e parametros; grava `Download/nexomirror/config.json`.
 - Icone proprio.
 
+- Opcao "Usar teclado e mouse do PC no celular (modo OTG)": passa `--keyboard=uhid --mouse=uhid`,
+  para o celular receber teclado e mouse como dispositivos HID reais, junto com o espelhamento.
+- Opcao "Transmitir o som do celular para o PC" (desmarque para nao enviar som).
+
 ## Ainda NAO implementado
 - Mapeador de teclas para toques (configuracao de teclas por jogo).
 - Bolinha flutuante sobre os apps.
-- OTG com travamento de teclado/mouse e atalho Alt+T.
+- Travar teclado/mouse com atalho configuravel (padrao Alt+T).
 - Leitura automatica do config.json do celular pelo launcher.
