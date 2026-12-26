@@ -1,0 +1,15 @@
+joaovitormelo
+Copyright (C) 2026 joaovitormelo
+
+Este projeto e derivado do scrcpy (https://github.com/genymobile/scrcpy),
+licenciado sob a Apache License, Version 2.0 (veja o arquivo LICENSE).
+Copyright (C) 2018 Genymobile / Romain Vimont e colaboradores do scrcpy.
+
+Alteracoes feitas no scrcpy estao listadas em CHANGES.md. Os arquivos
+modificados trazem um aviso "MODIFIED by joaovitormelo" no cabecalho.
+
+O nome "scrcpy" e marca de seus respectivos titulares; este projeto nao
+e o scrcpy oficial e nao usa essa marca no nome do aplicativo.
+
+O arquivo dist/joaovitormelo-windows/ADB-NOTICE.txt contem os avisos das
+Android Platform Tools (ADB), distribuidas sob suas proprias licencas.
