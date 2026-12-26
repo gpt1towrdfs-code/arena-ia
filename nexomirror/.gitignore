@@ -1,0 +1,7 @@
+android/build/
+launcher/payload/
+launcher/*.exe
+launcher/build-res.o
+*.jks
+*.keystore
+assets/icon-source.png

@@ -1,0 +1,8 @@
+/* Recursos embutidos no NexoMirror.exe */
+1 ICON "../assets/nexomirror.ico"
+101 RCDATA "payload/adb.exe"
+102 RCDATA "payload/AdbWinApi.dll"
+103 RCDATA "payload/AdbWinUsbApi.dll"
+104 RCDATA "payload/scrcpy-server"
+105 RCDATA "payload/nexomirror-core.exe"
+106 RCDATA "payload/scrcpy.png"

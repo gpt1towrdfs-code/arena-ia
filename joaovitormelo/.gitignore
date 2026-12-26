@@ -1,6 +1,0 @@
-android/build/
-*.jks
-*.keystore
-*.o
-*.obj
-build*/

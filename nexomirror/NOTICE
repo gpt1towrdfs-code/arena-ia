@@ -1,0 +1,19 @@
+NexoMirror
+Copyright (C) 2026 NexoMirror contributors
+
+Este projeto e derivado do scrcpy (https://github.com/genymobile/scrcpy),
+licenciado sob a Apache License, Version 2.0 (veja LICENSE).
+Copyright (C) 2018 Genymobile / Romain Vimont e colaboradores do scrcpy.
+
+Os arquivos modificados do scrcpy trazem o aviso "MODIFIED by NexoMirror".
+Alteracoes listadas em CHANGES.md.
+
+Este nao e o scrcpy oficial. "scrcpy" e marca de seus titulares.
+
+Componentes embutidos no NexoMirror.exe:
+- Cliente de espelhamento (scrcpy modificado): Apache-2.0.
+- Android Platform Tools (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll): licencas
+  em dist/ADB-NOTICE.txt.
+- Servidor scrcpy-server: Apache-2.0.
+- FFmpeg (LGPL-2.1+), SDL 3 (zlib) e libusb (LGPL-2.1): ver windows-client/ e
+  COMPILAR.md para as versoes e configuracoes usadas.
