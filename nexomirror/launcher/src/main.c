@@ -28,6 +28,7 @@
 enum {
     ID_MODE = 201, ID_MAXSIZE, ID_BITRATE, ID_FPS, ID_SOUND, ID_SCREEN,
     ID_BRIGHT, ID_FILL, ID_APP, ID_START, ID_STOP, ID_RESTORE, ID_INFO, ID_LOG,
+    ID_DEVICE, ID_REFRESH,
     ID_LBL_BASE
 };
 
@@ -44,6 +45,7 @@ typedef struct {
     int bright;    /* 0-255, usado com screen == 1 */
     int fill;      /* 1 = ajustar resolucao do celular a proporcao do PC */
     wchar_t app[128];
+    wchar_t serial[64];
 } Config;
 
 static HWND g_hwnd, g_log, g_info, g_start, g_stop, g_restore;
@@ -52,6 +54,10 @@ static wchar_t g_bin[MAX_PATH], g_adb[MAX_PATH], g_core[MAX_PATH], g_state[MAX_P
 static HANDLE g_proc = NULL;
 static HANDLE g_thread = NULL;
 static volatile LONG g_running = 0;
+static wchar_t g_serial[64];          /* celular em uso na sessao */
+static wchar_t g_devs[8][64];         /* seriais dos celulares encontrados */
+static int g_ndevs = 0;
+static HWND g_dev;
 
 /* ------------------------------------------------------------ utilidades */
 
@@ -107,18 +113,65 @@ static int run_adb(const wchar_t *args, char *out, DWORD outsz) {
 }
 
 /* Executa um comando "adb shell ..." e so registra a saida no log. */
+/* Executa "adb -s <serial> <args>" (ou "adb <args>" se nenhum celular escolhido). */
+static int adb_dev(const wchar_t *args, char *out, DWORD outsz) {
+    wchar_t full[1536];
+    if (g_serial[0]) _snwprintf(full, 1536, L"-s %ls %ls", g_serial, args);
+    else _snwprintf(full, 1536, L"%ls", args);
+    return run_adb(full, out, outsz);
+}
+
 static void adb_shell(const wchar_t *shellargs) {
     char out[1024];
     wchar_t args[1024];
     _snwprintf(args, 1024, L"shell %ls", shellargs);
-    run_adb(args, out, sizeof(out));
+    adb_dev(args, out, sizeof(out));
     trim_ascii(out);
 }
 
 static BOOL device_ready(void) {
     char out[4096];
     run_adb(L"devices", out, sizeof(out));
-    return strstr(out, "\tdevice") != NULL;
+    if (!g_serial[0]) return strstr(out, "\tdevice") != NULL;
+    char ser[64];
+    WideCharToMultiByte(CP_UTF8, 0, g_serial, -1, ser, sizeof(ser), NULL, NULL);
+    size_t n = strlen(ser);
+    for (char *p = strstr(out, ser); p; p = strstr(p + 1, ser)) {
+        if ((p == out || p[-1] == '\n') && strncmp(p + n, "\tdevice", 7) == 0) return TRUE;
+    }
+    return FALSE;
+}
+
+/* Lista os celulares conectados (estado "device") no combo. */
+static void refresh_devices(void) {
+    char out[4096];
+    SendMessageW(g_dev, CB_RESETCONTENT, 0, 0);
+    g_ndevs = 0;
+    run_adb(L"devices -l", out, sizeof(out));
+    char *line = out;
+    while (*line) {
+        char *eol = strchr(line, '\n');
+        if (eol) *eol = 0;
+        char ser[64] = { 0 }, state[32] = { 0 }, model[64] = { 0 };
+        if (sscanf(line, "%63s %31s", ser, state) == 2 && strcmp(state, "device") == 0 && g_ndevs < 8) {
+            char *m = strstr(line, "model:");
+            if (m) sscanf(m + 6, "%63s", model);
+            wchar_t wser[64], wmodel[64], disp[160];
+            MultiByteToWideChar(CP_UTF8, 0, ser, -1, wser, 64);
+            MultiByteToWideChar(CP_UTF8, 0, model, -1, wmodel, 64);
+            _snwprintf(disp, 160, L"%ls  (%ls)", wser, model[0] ? wmodel : L"celular");
+            wcscpy(g_devs[g_ndevs], wser);
+            SendMessageW(g_dev, CB_ADDSTRING, 0, (LPARAM)disp);
+            g_ndevs++;
+        }
+        if (!eol) break;
+        line = eol + 1;
+    }
+    if (g_ndevs == 0) SendMessageW(g_dev, CB_ADDSTRING, 0, (LPARAM)L"(nenhum celular encontrado)");
+    SendMessageW(g_dev, CB_SETCURSEL, 0, 0);
+    wchar_t msg[128];
+    _snwprintf(msg, 128, L"Celulares encontrados: %d", g_ndevs);
+    log_w(msg);
 }
 
 /* Le "settings get system <chave>" e devolve o valor (ou "" se nulo). */
@@ -126,7 +179,7 @@ static void get_setting(const wchar_t *key, char *dst, size_t n) {
     char out[256];
     wchar_t args[256];
     _snwprintf(args, 256, L"shell settings get system %ls", key);
-    run_adb(args, out, sizeof(out));
+    adb_dev(args, out, sizeof(out));
     trim_ascii(out);
     if (strcmp(out, "null") == 0) out[0] = 0;
     strncpy(dst, out, n - 1);
@@ -196,10 +249,11 @@ static void compute_fill(int pw, int ph, int mw, int mh, int *nw, int *nh) {
 
 static void save_state(const char *orig_bright, const char *orig_bmode,
                        int pw, int ph, int dimmed, int fill, int screen_off) {
-    char buf[512];
+    char buf[512], ser[64] = { 0 };
+    WideCharToMultiByte(CP_UTF8, 0, g_serial, -1, ser, sizeof(ser), NULL, NULL);
     _snprintf(buf, sizeof(buf),
-              "bright=%s\r\nbmode=%s\r\nsize=%dx%d\r\ndim=%d\r\nfill=%d\r\noff=%d\r\n",
-              orig_bright, orig_bmode, pw, ph, dimmed, fill, screen_off);
+              "serial=%s\r\nbright=%s\r\nbmode=%s\r\nsize=%dx%d\r\ndim=%d\r\nfill=%d\r\noff=%d\r\n",
+              ser, orig_bright, orig_bmode, pw, ph, dimmed, fill, screen_off);
     HANDLE f = CreateFileW(g_state, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD w = 0;
@@ -231,6 +285,9 @@ static void restore_from_state(void) {
     ReadFile(f, txt, sizeof(txt) - 1, &r, NULL);
     CloseHandle(f);
 
+    char ser[64];
+    read_value(txt, "serial=", ser, sizeof(ser));
+    if (ser[0]) MultiByteToWideChar(CP_UTF8, 0, ser, -1, g_serial, 64);
     if (!device_ready()) {
         log_w(L"Restauracao pendente: conecte o celular para restaurar brilho e tamanho.");
         return;
@@ -266,6 +323,7 @@ static void restore_from_state(void) {
 static DWORD WINAPI session_thread(LPVOID param) {
     Config c = *(Config *)param;
     free(param);
+    wcscpy(g_serial, c.serial);
 
     log_w(L"Iniciando ADB e procurando o celular...");
     run_adb(L"start-server", (char[256]){ 0 }, 256);
@@ -283,7 +341,7 @@ static DWORD WINAPI session_thread(LPVOID param) {
 
     int pw = 0, ph = 0;
     char sz[256];
-    run_adb(L"shell wm size", sz, sizeof(sz));
+    adb_dev(L"shell wm size", sz, sizeof(sz));
     char *ps = strstr(sz, "Physical size:");
     if (ps) sscanf(ps, "Physical size: %dx%d", &pw, &ph);
     orig_size[0] = 0;
@@ -328,6 +386,11 @@ static DWORD WINAPI session_thread(LPVOID param) {
         wcscat(args, extra);
     }
     (void)n;
+    {
+        wchar_t extra[120];
+        _snwprintf(extra, 120, L" --serial=%ls", c.serial);
+        wcscat(args, extra);
+    }
 
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -404,6 +467,8 @@ static void update_info(void) {
     SetWindowTextW(g_info, txt);
 }
 
+static BOOL read_config(Config *c, wchar_t *err, size_t errn);
+
 static BOOL read_config(Config *c, wchar_t *err, size_t errn) {
     BOOL ok1, ok2, ok3, ok4;
     c->mode = (int)SendDlgItemMessageW(g_hwnd, ID_MODE, CB_GETCURSEL, 0, 0);
@@ -416,6 +481,12 @@ static BOOL read_config(Config *c, wchar_t *err, size_t errn) {
     c->fill = IsDlgButtonChecked(g_hwnd, ID_FILL) == BST_CHECKED;
     GetDlgItemTextW(g_hwnd, ID_APP, c->app, 128);
 
+    int di = (int)SendMessageW(g_dev, CB_GETCURSEL, 0, 0);
+    if (di < 0 || di >= g_ndevs) {
+        _snwprintf(err, errn, L"Nenhum celular selecionado. Conecte o cabo e clique em Atualizar.");
+        return FALSE;
+    }
+    wcscpy(c->serial, g_devs[di]);
     if (!ok1 || !ok2 || !ok3 || !ok4) { _snwprintf(err, errn, L"Preencha os campos numericos."); return FALSE; }
     if (c->maxsize < 480 || c->maxsize > 4096) { _snwprintf(err, errn, L"Resolucao deve ficar entre 480 e 4096."); return FALSE; }
     if (c->bitrate < 1 || c->bitrate > 50) { _snwprintf(err, errn, L"Bitrate deve ficar entre 1 e 50 Mbps."); return FALSE; }
@@ -462,6 +533,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_hwnd = hwnd;
         g_font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         int y = 15;
+        label(L"Celular a espelhar:", 20, y, 200);
+        g_dev = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 230, y, 200, 200, ID_DEVICE);
+        mk(L"BUTTON", L"Atualizar", BS_PUSHBUTTON, 440, y - 1, 90, 24, ID_REFRESH);
+        y += 35;
         label(L"Modo de desempenho:", 20, y, 200);
         HWND mode = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 230, y, 280, 200, ID_MODE);
         SendMessageW(mode, CB_ADDSTRING, 0, (LPARAM)L"Qualidade (fidelidade visual)");
@@ -509,6 +584,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                    20, y, 490, 150, ID_LOG);
 
         set_mode_defaults(0);
+        refresh_devices();
         update_info();
         log_w(L"NexoMirror pronto. Escolha as opcoes e clique em Iniciar espelhamento.");
         return 0;
@@ -519,6 +595,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             int m = (int)SendDlgItemMessageW(hwnd, ID_MODE, CB_GETCURSEL, 0, 0);
             set_mode_defaults(m);
         }
+        if (id == ID_REFRESH && code == BN_CLICKED) refresh_devices();
         if (id == ID_START && code == BN_CLICKED) start_session();
         if (id == ID_STOP && code == BN_CLICKED) {
             if (g_proc) TerminateProcess(g_proc, 0);

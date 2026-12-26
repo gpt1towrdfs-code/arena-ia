@@ -10,6 +10,8 @@
 ## Launcher para Windows (`launcher/`) - novo
 - Um unico `NexoMirror.exe` com painel grafico (Win32), sem instalador.
 - Embute o cliente, o ADB e o servidor; extrai para `%LOCALAPPDATA%\NexoMirror\bin`.
+- Escolha do celular a espelhar (lista os celulares conectados; botao Atualizar).
+  Os comandos ADB (brilho, tamanho, tela) vao apenas para o celular escolhido.
 - Opcoes: modo Qualidade/Desempenho, resolucao, bitrate, FPS, som sim/nao,
   celular normal / brilho reduzido / tela apagada, preencher a janela do PC
   (ajusta a resolucao do celular a proporcao do monitor), pacote de app (opcional).
