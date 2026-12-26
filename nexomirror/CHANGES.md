@@ -24,7 +24,10 @@
 
 - Opcao "Usar teclado e mouse do PC no celular (modo OTG)": passa `--keyboard=uhid --mouse=uhid`,
   para o celular receber teclado e mouse como dispositivos HID reais, junto com o espelhamento.
-- Opcao "Transmitir o som do celular para o PC" (desmarque para nao enviar som).
+- Som: com a opcao marcada, o launcher usa `--audio-source=output --require-audio`: o som inteiro
+  do celular vai para o PC e a saida do celular fica muda. Sem a opcao, o som fica so no celular.
+- Verifica a versao do Android: no Android 11 avisa para manter a tela desbloqueada ao iniciar.
+  Com o som ligado, a sessao avisa se a captura falhar (em vez de seguir sem som).
 
 - Atalho Alt+T: liga/desliga o bloqueio de teclado e mouse (`windows-client/app/src/input_manager.c`).
   Enquanto travado, nao envia teclas nem cliques ao celular; liberacoes passam para nao deixar tecla presa.

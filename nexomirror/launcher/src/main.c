@@ -333,6 +333,18 @@ static DWORD WINAPI session_thread(LPVOID param) {
         goto done;
     }
 
+    /* Versao do Android: a captura de som exige Android 11 (API 30) ou superior */
+    char sdk_out[64] = { 0 };
+    adb_dev(L"shell getprop ro.build.version.sdk", sdk_out, sizeof(sdk_out));
+    int sdk = atoi(sdk_out);
+    int audio_ok = (sdk == 0) || sdk >= 30;
+    if (c.sound && sdk > 0 && sdk < 30) {
+        log_w(L"Som: este celular nao permite captura de som (requer Android 11+). O som sera desativado.");
+    }
+    if (c.sound && sdk == 30) {
+        log_w(L"Android 11: mantenha a TELA DO CELULAR DESBLOQUEADA ao iniciar, senao o som nao e capturado.");
+    }
+
     /* Le o estado original do celular antes de alterar qualquer coisa */
     char orig_bright[32], orig_bmode[32], orig_size[64];
     get_setting(L"screen_brightness", orig_bright, sizeof(orig_bright));
@@ -379,7 +391,13 @@ static DWORD WINAPI session_thread(LPVOID param) {
     int n = _snwprintf(args, 1536,
         L"\"%ls\" --preset=%ls --max-size=%d --video-bit-rate=%dM --max-fps=%d --window-title=NexoMirror",
         g_core, c.mode == 0 ? L"quality" : L"game", c.maxsize, c.bitrate, c.fps);
-    if (!c.sound) wcscat(args, L" --no-audio");
+    if (!c.sound || !audio_ok) {
+        wcscat(args, L" --no-audio");
+    } else {
+        /* som inteiro do celular vai para o PC e a saida do celular fica muda;
+           --require-audio: se a captura falhar, a sessao avisa em vez de seguir sem som */
+        wcscat(args, L" --audio-source=output --require-audio");
+    }
     if (do_off) wcscat(args, L" --turn-screen-off");
     if (c.otg) wcscat(args, L" --keyboard=uhid --mouse=uhid");
     if (c.app[0]) {
@@ -554,7 +572,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         mk(L"EDIT", L"60", WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL, 230, y, 120, 22, ID_FPS);
 
         y += 35;
-        HWND snd = mk(L"BUTTON", L"Transmitir o som do celular para o PC", BS_AUTOCHECKBOX, 20, y, 400, 22, ID_SOUND);
+        HWND snd = mk(L"BUTTON", L"Som do celular vai para o PC (celular fica mudo)", BS_AUTOCHECKBOX, 20, y, 400, 22, ID_SOUND);
         CheckDlgButton(hwnd, ID_SOUND, BST_CHECKED);
         (void)snd;
 
