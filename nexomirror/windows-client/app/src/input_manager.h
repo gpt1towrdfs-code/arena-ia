@@ -32,6 +32,9 @@ struct sc_input_manager {
 
     uint16_t sdl_shortcut_mods;
 
+    // NexoMirror: teclado e mouse travados (alternado com Alt+T)
+    bool input_locked;
+
     bool vfinger_down;
     bool vfinger_invert_x;
     bool vfinger_invert_y;

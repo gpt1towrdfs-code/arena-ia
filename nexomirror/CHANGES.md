@@ -26,8 +26,12 @@
   para o celular receber teclado e mouse como dispositivos HID reais, junto com o espelhamento.
 - Opcao "Transmitir o som do celular para o PC" (desmarque para nao enviar som).
 
+- Atalho Alt+T: liga/desliga o bloqueio de teclado e mouse (`windows-client/app/src/input_manager.c`).
+  Enquanto travado, nao envia teclas nem cliques ao celular; liberacoes passam para nao deixar tecla presa.
+  O aviso aparece no log da janela de console.
+
 ## Ainda NAO implementado
+- Atalho do bloqueio ainda fixo em Alt+T (nao configuravel pelo painel).
 - Mapeador de teclas para toques (configuracao de teclas por jogo).
 - Bolinha flutuante sobre os apps.
-- Travar teclado/mouse com atalho configuravel (padrao Alt+T).
 - Leitura automatica do config.json do celular pelo launcher.

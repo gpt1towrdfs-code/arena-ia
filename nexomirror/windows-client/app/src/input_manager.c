@@ -35,6 +35,7 @@ sc_input_manager_init(struct sc_input_manager *im,
     im->clipboard_autosync = params->clipboard_autosync;
 
     im->sdl_shortcut_mods = sc_shortcut_mods_to_sdl(params->shortcut_mods);
+    im->input_locked = false;
 
     im->vfinger_down = false;
     im->vfinger_invert_x = false;
@@ -1165,6 +1166,36 @@ sc_input_manager_on_device_disconnected(struct sc_input_manager *im) {
 void
 sc_input_manager_handle_event(struct sc_input_manager *im,
                               const SDL_Event *event) {
+    // NexoMirror: Alt+T alterna o bloqueio de teclado e mouse.
+    if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat
+            && event->key.key == SDLK_T
+            && (event->key.mod & SDL_KMOD_ALT)
+            && !(event->key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI))) {
+        im->input_locked = !im->input_locked;
+        if (im->input_locked) {
+            LOGI("Teclado e mouse TRAVADOS (Alt+T para destravar)");
+        } else {
+            LOGI("Teclado e mouse LIBERADOS");
+        }
+        return;
+    }
+
+    // Enquanto travado, nao envia teclas nem cliques para o celular.
+    // As liberacoes (KEY_UP/BUTTON_UP) continuam passando, para nao deixar
+    // nenhuma tecla ou botao preso no celular.
+    if (im->input_locked) {
+        switch (event->type) {
+            case SDL_EVENT_TEXT_INPUT:
+            case SDL_EVENT_KEY_DOWN:
+            case SDL_EVENT_MOUSE_MOTION:
+            case SDL_EVENT_MOUSE_WHEEL:
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                return;
+            default:
+                break;
+        }
+    }
+
     switch (event->type) {
         case SDL_EVENT_TEXT_INPUT:
             sc_input_manager_process_text_input(im, &event->text);
